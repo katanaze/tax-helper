@@ -368,3 +368,47 @@ table.ack-table td.r { white-space: nowrap; width: 1%; }
   section.panel { border: 0; padding: 0; box-shadow: none; }
   body { background: #fff; color: #000; }
 }
+
+/* "Imported … [Undo] [Keep it]" bar shown after an import */
+.undo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
+  background: var(--info-soft); color: var(--info); border-radius: 8px; padding: 9px 14px; margin: 0 0 14px; }
+.undo-bar .undo-actions { display: flex; gap: 8px; }
+
+/* ---------- Profile: documents, and the confirm dialog ---------- */
+.doc-year { margin: 18px 0 8px; font-size: 14px; }
+.doc-year .muted { font-weight: 400; }
+table.grid.docs td { vertical-align: top; }
+table.grid.docs td:last-child { width: 1%; }
+table.grid.docs td:first-child { min-width: 260px; }
+table.grid.kv td:first-child { color: var(--muted); width: 38%; }
+.doc-kind { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; margin-right: 4px; vertical-align: 1px;
+  background: var(--head); border: 1px solid var(--border); color: var(--muted); }
+.doc-kind.k-taxcard { background: var(--info-soft); color: var(--info); border-color: transparent; }
+.doc-kind.k-return { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.empty-docs { color: var(--muted); border: 1px dashed var(--border-strong); border-radius: 8px; padding: 18px; text-align: center; margin: 12px 0 0; }
+.ck-main { flex: 1; min-width: 0; }
+.doc-links { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 3px; font-size: 12.5px; }
+.notice { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; }
+.notice > span { flex: 1; }
+.notice > span button { margin-left: 6px; }
+.notice button.icon { margin-left: auto; }
+.nowrap { white-space: nowrap; }
+.small { font-size: 12px; }
+button.small, a.button.small { padding: 3px 10px; font-size: 12.5px; }
+a.button { display: inline-block; font-weight: 550; border-radius: 7px; border: 1px solid var(--accent); text-decoration: none; }
+a.button.secondary { background: var(--panel); color: var(--text); border-color: var(--border-strong); }
+a.button.secondary:hover { border-color: var(--accent); color: var(--accent); }
+button.danger-hover:hover { border-color: var(--bad); color: var(--bad); }
+button.danger { background: var(--bad); border-color: var(--bad); }
+button.danger:hover { background: color-mix(in srgb, var(--bad) 85%, #000); border-color: color-mix(in srgb, var(--bad) 85%, #000); }
+
+dialog.ask { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text);
+  padding: 22px 24px; width: min(560px, calc(100vw - 32px)); box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }
+dialog.ask::backdrop { background: rgba(10, 15, 12, .45); }
+dialog.ask h3 { font-size: 17px; margin: 0 0 12px; }
+dialog.ask .ask-body { max-height: 60vh; overflow: auto; }
+dialog.ask .ask-body > :first-child { margin-top: 0; }
+dialog.ask .ask-body ul { margin: 6px 0 0; padding-left: 20px; }
+dialog.ask .ask-body table.grid { margin: 8px 0; }
+dialog.ask .ask-type { margin: 14px 0 0; }
+dialog.ask .actions { flex-direction: row-reverse; justify-content: flex-start; margin-top: 18px; }
