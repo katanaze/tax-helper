@@ -101,13 +101,19 @@ Most steps have a **💡 Tips** section about snags people commonly hit on the w
 
 - **Several years.** Pick **＋ Start AY …** from the **Year** list to start the next year. It carries over your assets and liabilities (last year's closing values become this year's opening values), policies, accounts and categories. **All years** shows key figures side by side.
 - **Several people.** Pick **＋ Add person…** from the **Person** list to keep separate returns for, say, you and your spouse.
+- **A profile for each person, with their documents.** **Profile** (in the sidebar) lists the person's documents by year, to open whenever you need them. **＋ Add a document** takes a PDF, PNG or JPEG:
+  - a **monthly tax card** fills that month in step 2;
+  - a **filed return** records that year, after you check its figures;
+  - **anything else**, such as a certificate or a statement, is kept with the year you choose, and can tick its item in step 1. **Attach** in step 1 does the same.
+
+  Before a document fills anything in, the app shows what will change. **Delete…** shows what deleting it undoes, such as clearing the month a tax card filled or removing the year a return recorded, and you type `delete` to confirm. The year's previous version is kept in **Settings → Earlier versions**.
 - **Import a filed return (PDF).** Record a year you filed before you started using the app. On the website, open the filed return's **Return View** and save it as a PDF. Then use **Settings → Record a past year from its return**. The year is saved and locked, and the next year starts from its figures.
 - **Import a monthly tax card (PDF).** Fill a month of salary and TDS from your employer's tax card. This currently reads the **accordHRM** format. Look for **Import a tax card** in step 2.
 - **Tax rules per year.** Tax-free amounts, slabs, rebate rates, caps and minimum tax are all editable in **Settings → Tax rules**. The defaults follow the Finance Act 2025. The rules change with each budget, so check them every year.
 - **Export.** Download a year, or the all-years summary, as a CSV for Excel, Numbers or Google Sheets.
 - **Lock a year** once it's filed, so nothing changes by accident. You can still view and export it.
 
-The two PDF imports only read PDFs that contain text, like the ones websites and payroll systems produce. They can't read scans or photos. Files are read in memory and not kept.
+The two PDF imports only read PDFs that contain text, like the ones websites and payroll systems produce. They can't read scans or photos, but you can still keep those in the profile as documents. Imported files are kept in the person's profile, in their `docs` folder, until you delete them there.
 
 ## Your data
 
@@ -119,6 +125,7 @@ data/
     me/
       2026-2027.json        ← one file per assessment year
       backups/2026-2027/    ← automatic backups
+      docs/                 ← their documents (tax cards, returns, certificates)
   removed/                  ← people you removed (nothing is deleted)
 ```
 

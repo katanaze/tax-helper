@@ -45,7 +45,7 @@ const STEPS = [
     portal: 'Tax & Payment → Return View → Submit' },
 ];
 const STEP_OF = Object.fromEntries(STEPS.map((s, i) => [s.id, { ...s, n: i + 1 }]));
-const TABS = [['overview', 'Home'], ...STEPS.map(s => [s.id, s.nav]), ['history', 'All years'], ['settings', 'Settings']];
+const TABS = [['overview', 'Home'], ...STEPS.map(s => [s.id, s.nav]), ['profile', 'Profile'], ['history', 'All years'], ['settings', 'Settings']];
 // Asset categories in the order and wording of the website's Assets & Liabilities page
 const ASSET_SECTIONS = [
   ['Business capital', ['Business capital']],
@@ -708,7 +708,8 @@ async function switchPerson(pid) {
   await save();
   person = pid; rememberPerson();
   years = (await api(yearsUrl())).years;
-  state = null; tab = 'overview'; historyData = null; pastDraft = null;
+  state = null; tab = 'overview'; historyData = null; pastDraft = null; docNotice = null;
+  await loadDocs();
   history.replaceState(null, '', '#overview');
   renderPersonSelect();
   await loadYear(years.length ? years[years.length - 1] : defaultAY());
@@ -747,6 +748,371 @@ async function startNextYear() {
   state = rollover(state, ay); dirty = true; selMonth = null; await save();
   tab = 'overview'; renderYearSelect(); render();
 }
+
+/* ---------- undo for imports ---------- */
+// An import can replace a whole year, and change the next one. Before it does, the years it touches are kept here
+// (and in localStorage, so a reload doesn't lose them) so one click puts them back. `before: null` means the import
+// created that year, so undoing removes it. The server also keeps a named "before-import" backup of each.
+let undoInfo = (() => { try { return JSON.parse(localStorage.getItem('undo')) || null; } catch { return null; } })();
+function setUndo(u) {
+  undoInfo = u;
+  try { if (u) localStorage.setItem('undo', JSON.stringify(u)); else localStorage.removeItem('undo'); } catch { /* still undoable until reload */ }
+}
+const putYear = (ay, doc, backup, pid = person) => api(`${yearsUrl(ay, pid)}${backup ? `?backup=${backup}` : ''}`,
+  { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc) });
+
+function undoBarHtml() {
+  const u = undoInfo;
+  if (!u || u.pid !== person) return '';
+  return `<div class="undo-bar"><span>${esc(u.text)}</span>
+    <span class="undo-actions"><button data-action="undo-import" data-lock-safe="1">Undo</button>
+    <button class="secondary" data-action="undo-dismiss" data-lock-safe="1" title="Keep the import. Earlier versions stay in Settings.">Keep it</button></span></div>`;
+}
+
+async function undoImport() {
+  const u = undoInfo; if (!u || u.pid !== person) return;
+  const what = u.items.map(it => `• ${yearInfo(it.ay).ayLabel}: ${it.before ? 'put back as it was' : 'removed (the import created it)'}`)
+    .concat((u.docIds || []).length ? [`• The file it added to ${personName()}'s profile is deleted`] : []).join('\n');
+  if (!confirm(`Undo "${u.text}"?\n\n${what}\n\nAnything changed in these years since the import is undone too. A backup of the current version is kept.`)) return;
+  await save(); dirty = false;
+  try {
+    for (const it of u.items) {
+      if (it.before) await putYear(it.ay, it.before, 'before-undo', u.pid);
+      else await api(yearsUrl(it.ay, u.pid), { method: 'DELETE' });
+    }
+    for (const id of u.docIds || []) await deleteDocFile(id).catch(() => { /* already gone */ });
+    for (const x of u.docEffects || []) await updateDoc(x.id, { effects: x.effects }).catch(() => { /* already gone */ });
+  } catch (e) { alert(`Couldn't undo: ${e.message}`); return; }
+  setUndo(null);
+  years = (await api(yearsUrl())).years; historyData = null; pastDraft = null; cardResult = null;
+  const ay = years.includes(state.assessmentYear) ? state.assessmentYear : (years[years.length - 1] || defaultAY());
+  await loadYear(ay);
+  setStatus('Import undone');
+}
+
+/* ---------- earlier versions (backups) ---------- */
+let versions = null; // transient: {ay, list} once the Settings list is opened
+const VERSION_KIND = { 'before-import': 'Before an import', 'before-undo': 'Before an undo', 'before-restore': 'Before a restore', 'before-remove-doc': 'Before deleting a document', removed: 'Removed by an undo' };
+const versionKind = v => { const k = Object.keys(VERSION_KIND).find(x => v.name.startsWith(`${x}-`)); return k ? VERSION_KIND[k] : /^\d{8}-\d{4}$/.test(v.name) ? 'Autosave' : 'Saved copy'; };
+
+async function loadVersions() {
+  const ay = state.assessmentYear;
+  try { versions = { ay, list: (await api(`${yearsUrl(ay)}/versions`)).versions }; }
+  catch (e) { versions = { ay, list: [], error: e.message }; }
+  render();
+}
+
+function versionsHtml() {
+  if (!versions || versions.ay !== state.assessmentYear) {
+    return '<p><button class="secondary" data-action="versions-show" data-lock-safe="1">Show earlier versions</button></p>';
+  }
+  if (versions.error) return `<div class="bad">Couldn't list the backups: ${esc(versions.error)}</div>`;
+  if (!versions.list.length) return '<p class="muted">No earlier versions of this year yet. One is kept each time it changes.</p>';
+  const rows = versions.list.map(v => `<tr><td>${esc(v.savedAt.slice(0, 16))}</td><td>${esc(versionKind(v))}${v.takenAt && versionKind(v) !== 'Autosave' ? `<div class="muted">taken ${esc(v.takenAt)}</div>` : ''}</td>
+    <td>${esc(v.profileName || '—')}${v.tin ? `<div class="muted">TIN ${esc(v.tin)}</div>` : ''}</td><td>${esc(v.ackNo || '')}${v.locked ? ' <span class="muted">· locked</span>' : ''}</td>
+    <td class="r"><button class="secondary" data-action="version-restore" data-name="${esc(v.name)}" data-lock-safe="1">Restore</button></td></tr>`).join('');
+  return `<table class="grid"><thead><tr><th>Version from</th><th>Kind</th><th>Name on it</th><th>Ack. no.</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    <p><button class="secondary" data-action="versions-hide" data-lock-safe="1">Hide</button></p>`;
+}
+
+async function restoreVersion(name) {
+  const v = versions?.list.find(x => x.name === name); if (!v) return;
+  const lbl = yearInfo(state.assessmentYear).ayLabel;
+  if (!confirm(`Put ${lbl} back to the version from ${v.savedAt.slice(0, 16)}${v.profileName ? ` (${v.profileName})` : ''}?\n\nThe current version is kept as a backup, so you can restore it again from this list.`)) return;
+  await save(); dirty = false;
+  try { await putYear(state.assessmentYear, await api(`${yearsUrl(state.assessmentYear)}/versions/${encodeURIComponent(name)}`), 'before-restore'); }
+  catch (e) { alert(`Couldn't restore: ${e.message}`); return; }
+  versions = null; historyData = null;
+  await loadYear(state.assessmentYear);
+  setStatus(`Restored the ${v.savedAt.slice(11, 16)} version`);
+}
+
+/* ---------- documents (each person's Profile) ---------- */
+// Each person's files live in data/people/<id>/docs/. Adding a file fills in what it's for. Its record's `effects`
+// says what it filled, so deleting it can undo exactly that, if it's still there:
+//   taxcard: {ay, month}                       a Salary income month (which also has docId)
+//   return:  {ay, created, backup, replacedBy} the year recorded from it (which has sourceDocId); backup = the version it replaced
+//   other:   {ay, checklist, ticked}           the Documents checklist item it ticked
+let docs = [];         // the open person's documents
+let docNotice = null;  // transient: {cls, html} after adding or deleting one, shown on Profile
+let attachTo = null;   // transient: the checklist item a file is being attached to
+const docsUrl = (id, pid = person) => `/api/people/${pid}/docs${id ? `/${id}` : ''}`;
+const MAX_DOC_BYTES = 20 * 1024 * 1024;
+const DOC_KIND = { taxcard: 'Tax card', return: 'Return', other: 'Document' };
+// "Gather documents" items a file can stand for
+const DOC_ITEMS = {
+  'doc-salary': 'Salary certificate', 'doc-tds': 'TDS certificate', 'doc-bank': 'Bank or wallet statement',
+  'doc-interest': 'Interest / tax deduction certificate', 'doc-insurance': 'Life insurance policy or premium certificate',
+  'doc-dps': 'DPS statement', 'doc-pf': 'Provident fund statement', 'doc-securities': 'Savings certificate, bond, share or dividend statement',
+  'doc-loans': 'Loan or credit card statement', 'doc-prev': "Last year's return or acknowledgement", 'doc-ait': 'Advance tax receipt',
+  'doc-expenses': 'Expense tracker export',
+};
+const docTitle = d => d.label || d.name;
+const fmtSize = n => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const isPdfFile = f => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name);
+
+async function loadDocs() {
+  try { docs = (await api(docsUrl())).docs; } catch { docs = []; }
+}
+async function uploadDoc(file, meta) {
+  const q = new URLSearchParams({ name: file.name, ...meta });
+  const rec = await api(`${docsUrl()}?${q}`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
+  docs.push(rec);
+  return rec;
+}
+async function updateDoc(id, patch) {
+  const rec = await api(docsUrl(id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+  docs = docs.map(d => (d.id === id ? rec : d));
+  return rec;
+}
+async function deleteDocFile(id) {
+  await api(docsUrl(id), { method: 'DELETE' });
+  docs = docs.filter(d => d.id !== id);
+}
+
+// The text of a PDF, read by the server in memory.
+async function readPdf(file) {
+  const res = await fetch('/api/pdf-text', { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
+  const out = await res.json();
+  if (!res.ok) throw new Error(out.error || 'The server could not read the file.');
+  return out.pages;
+}
+
+// A year as saved, to change it outside the open year. For the open year it's `state` itself, saved first, so a
+// named backup taken when it's written holds what was on screen.
+async function yearDoc(ay) {
+  if (ay === state.assessmentYear) { await save(); return state; }
+  return years.includes(ay) ? normalize(await api(yearsUrl(ay))) : null;
+}
+async function putYearDoc(ay, doc, backup) {
+  const r = await putYear(ay, doc, backup);
+  if (ay === state.assessmentYear && doc === state) { dirty = false; setStatus(`Saved ${r.savedAt.slice(11, 16)}`); }
+  historyData = null; versions = null;
+  return r;
+}
+// Reload the open year (and the year before it) after a document changed one of them.
+async function reloadAfterDocChange(ay) {
+  if (ay !== state.assessmentYear && ay !== prevAY(state.assessmentYear)) return;
+  const open = years.includes(state.assessmentYear) ? state.assessmentYear : (years[years.length - 1] || defaultAY());
+  dirty = false;
+  await loadYear(open);
+}
+
+// A dialog that shows what's about to change. Resolves to the form's values, or null if cancelled.
+// With `typeToConfirm`, the confirm button stays disabled until that word is typed.
+function askDialog({ title, html, ok = 'OK', danger = false, typeToConfirm = '' }) {
+  return new Promise(resolve => {
+    const d = document.createElement('dialog');
+    d.className = 'ask';
+    d.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3><div class="ask-body">${html}</div>
+      ${typeToConfirm ? `<label class="field ask-type"><span>To confirm, type <b>${esc(typeToConfirm)}</b></span><input name="__confirm" autocomplete="off" autocapitalize="off" spellcheck="false"></label>` : ''}
+      <div class="actions"><button value="ok" class="${danger ? 'danger' : ''}" ${typeToConfirm ? 'disabled' : ''}>${esc(ok)}</button>
+      <button value="cancel" class="secondary" formnovalidate>Cancel</button></div></form>`;
+    document.body.append(d);
+    const okBtn = d.querySelector('button[value=ok]'); const typed = d.querySelector('[name=__confirm]');
+    typed?.addEventListener('input', () => { okBtn.disabled = typed.value.trim().toLowerCase() !== typeToConfirm; });
+    d.addEventListener('close', () => {
+      const vals = Object.fromEntries(new FormData(d.querySelector('form')));
+      d.remove();
+      resolve(d.returnValue === 'ok' ? vals : null);
+    });
+    d.showModal();
+    (typed || d.querySelector('input, select') || okBtn).focus();
+  });
+}
+
+// What a document filled in, in a few words, for the Profile list.
+function docEffectText(d) {
+  const e = d.effects || {};
+  const open = e.ay && e.ay === state.assessmentYear;
+  if (d.kind === 'taxcard' && e.ay && e.month != null) {
+    const where = `${monthLabels(e.ay)[e.month].long} in ${yearInfo(e.ay).ayLabel} → Salary income`;
+    return open && state.monthly.months[e.month]?.docId !== d.id ? `Filled ${where}; that month has been cleared or replaced since` : `Fills ${where}`;
+  }
+  if (d.kind === 'return' && e.ay) {
+    const lbl = yearInfo(e.ay).ayLabel;
+    if (e.replacedBy || (open && state.sourceDocId !== d.id)) return `${lbl} was recorded from it, then replaced`;
+    return `${lbl} was recorded from it`;
+  }
+  if (e.checklist && e.ticked) return `Ticked "${DOC_ITEMS[e.checklist] || e.checklist}" in ${yearInfo(e.ay).ayLabel} → Documents`;
+  if (d.checklist) return `${DOC_ITEMS[d.checklist] || d.checklist}. Fills in nothing`;
+  return 'Kept for reference. Fills in nothing';
+}
+
+// Add a file to the open person's profile. A tax card or a filed return is recognised and fills in its figures;
+// anything else is kept as a document, optionally ticking a checklist item.
+async function addDocument(file, item = null) {
+  if (!file) return;
+  if (file.size > MAX_DOC_BYTES) { alert('That file is larger than 20 MB.'); return; }
+  if (!isPdfFile(file) && !/^image\/(png|jpeg)$/.test(file.type) && !/\.(png|jpe?g)$/i.test(file.name)) { alert('Add a PDF, PNG or JPEG file.'); return; }
+  if (!item && isPdfFile(file)) {
+    let pages = null;
+    try { pages = await readPdf(file); } catch { /* a scan, or not readable as text: kept as a plain document */ }
+    const attempt = fn => { try { return fn(pages); } catch { return null; } };
+    const card = pages && attempt(parseTaxCard);
+    if (card) return addTaxCardDoc(file, card);
+    const ret = pages && attempt(parseReturn);
+    if (ret) return startReturnDoc(file, ret);
+  }
+  return addOtherDoc(file, item);
+}
+
+async function addTaxCardDoc(file, card) {
+  const lbl = yearInfo(card.ay).ayLabel;
+  if (!years.includes(card.ay)) {
+    alert(`This tax card is for income year ${card.incomeYear} (${lbl}), which isn't in the app yet. Start ${lbl} first (the Year list at the top, or Settings → Years), then add the card again.`);
+    return;
+  }
+  if (card.ay !== state.assessmentYear) await loadYear(card.ay);
+  const block = taxCardBlock(card);
+  if (block) { alert(block); return; }
+  const i = card.monthIdx; const month = monthLabels(card.ay)[i].long;
+  const row = (l, v) => `<tr><td>${esc(l)}</td><td class="r">${fmt(v)}</td></tr>`;
+  const html = `<p>The file is kept in ${esc(personName())}'s profile, and it fills <b>${esc(month)}</b> in ${esc(lbl)} → Salary income, marked received:</p>
+    <table class="grid"><tbody>${card.heads.filter(h => h.amount).map(h => row(h.name, h.amount)).join('')}
+      ${row('Regular monthly TDS on salary', card.tdsRegular)}${card.tdsOneTime ? row('One-time TDS', card.tdsOneTime) : ''}</tbody></table>
+    ${taxCardWarnings(card).map(w => `<div class="warn">${esc(w)}</div>`).join('')}
+    <p class="muted">Deleting the document later clears ${esc(month)} again.</p>`;
+  if (!await askDialog({ title: `Add the tax card for ${month}?`, html, ok: `Add and fill ${month}` })) return;
+  let rec;
+  try { rec = await uploadDoc(file, { kind: 'taxcard', ay: card.ay, label: `Tax card, ${card.monthLabel}` }); }
+  catch (e) { alert(`Couldn't keep the file, so nothing was filled in: ${e.message}`); return; }
+  const before = clone(state);
+  const prior = docs.filter(d => d.id !== rec.id && d.kind === 'taxcard' && d.effects?.ay === card.ay && d.effects?.month === i);
+  applyTaxCard(card, file.name);
+  state.monthly.months[i].docId = rec.id;
+  try {
+    await updateDoc(rec.id, { effects: { ay: card.ay, month: i } });
+    for (const x of prior) await updateDoc(x.id, { effects: {} }); // that month is this card's now
+  } catch { /* the month still names the document */ }
+  setUndo({ pid: person, text: `Added the tax card ${file.name} and filled ${month} in ${personName()}'s ${lbl}.`, items: [{ ay: card.ay, before }],
+    docIds: [rec.id], docEffects: prior.map(x => ({ id: x.id, effects: x.effects })), at: new Date().toISOString() });
+  docNotice = { cls: 'ok', html: `Added <b>${esc(docTitle(rec))}</b> and filled ${esc(month)} in ${esc(lbl)}.
+    ${cardResult?.ruleDiffs.length ? ' The card uses different tax rules from this year\'s settings.' : ''}
+    <button class="secondary" data-action="tab" data-tab="monthly" data-lock-safe="1">Review it on Salary income</button>` };
+  scheduleSave(); render();
+  if (tab === 'monthly') $('#cardResult')?.scrollIntoView({ block: 'start' });
+}
+
+// A return goes through the same review as Settings → Record a past year; saving it keeps the file.
+async function startReturnDoc(file, r) {
+  pastDraft = draftFromReturn(r, file.name);
+  pastDraft.file = file; pastDraft.fromProfile = tab === 'profile';
+  pastDraft.owner = await returnOwner(pastDraft.imp);
+  if (!pastDraft.fromProfile) { tab = 'settings'; history.replaceState(null, '', '#settings'); }
+  render();
+  $('#pastImport')?.scrollIntoView({ block: 'start' });
+}
+
+async function addOtherDoc(file, item = null) {
+  const ays = Array.from(new Set([...years, state.assessmentYear])).sort().reverse();
+  const html = `<p><b>${esc(file.name)}</b> (${fmtSize(file.size)}) is kept in ${esc(personName())}'s profile.</p>
+    ${field('Name', `<input name="label" value="${esc(file.name.replace(/\.[^.]+$/, ''))}" maxlength="120">`)}
+    <div class="row">${field('Year it belongs to', `<select name="ay">${ays.map(y => `<option value="${y}" ${y === state.assessmentYear ? 'selected' : ''}>${yearInfo(y).ayLabel} (income year ${yearInfo(y).iyLabel})</option>`).join('')}</select>`)}
+    ${field('What it is', `<select name="checklist"><option value="">Something else</option>${Object.entries(DOC_ITEMS).map(([k, l]) => `<option value="${k}" ${k === item ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`)}</div>
+    <div class="help">If you pick what it is, that item is ticked in the year's <b>Documents</b> checklist. Deleting the document later unticks it, unless another document covers it.</div>`;
+  const v = await askDialog({ title: 'Add a document', html, ok: 'Add document' });
+  if (!v) return;
+  const lbl = yearInfo(v.ay).ayLabel;
+  let rec;
+  try { rec = await uploadDoc(file, { kind: 'other', ay: v.ay, label: v.label.trim(), checklist: v.checklist }); }
+  catch (e) { alert(`Couldn't keep the file: ${e.message}`); return; }
+  let ticked = false; let note = '';
+  if (v.checklist) {
+    try {
+      const y = await yearDoc(v.ay);
+      if (y && !y.checklist.done[v.checklist] && !y.checklist.na[v.checklist]) {
+        if (y.locked) note = ` ${lbl} is locked, so its checklist wasn't changed.`;
+        else { y.checklist.done[v.checklist] = true; await putYearDoc(v.ay, y); ticked = true; }
+      }
+    } catch (e) { note = ` Couldn't tick its checklist item: ${e.message}`; }
+    await updateDoc(rec.id, { effects: { ay: v.ay, checklist: v.checklist, ticked } }).catch(() => { /* shown as ticked by hand */ });
+  }
+  docNotice = { cls: 'ok', html: `Added <b>${esc(docTitle(rec))}</b> to ${esc(lbl)}.${ticked ? ` Ticked "${esc(DOC_ITEMS[v.checklist])}" in its Documents checklist.` : ''}${esc(note)}` };
+  render();
+}
+
+// What deleting a document undoes, checked against the year as it is now: {changes, notes, apply, done} or {block}.
+async function removalPlan(d) {
+  const e = d.effects || {};
+  const none = { changes: [], notes: [], apply: async () => {}, done: '' };
+  if (!e.ay || !years.includes(e.ay)) return none;
+  const lbl = yearInfo(e.ay).ayLabel;
+  const y = await yearDoc(e.ay);
+  if (d.kind === 'taxcard' && e.month != null) {
+    const mm = y.monthly.months[e.month]; const month = monthLabels(e.ay)[e.month].long;
+    if (!mm || mm.docId !== d.id) return { ...none, notes: [`It filled ${month} in ${lbl}, but that month has been cleared or filled from something else since, so it's left as it is.`] };
+    if (y.locked) return { block: `${docTitle(d)} filled ${month} in ${lbl}, which is locked (filed). Unlock ${lbl} in Settings first, then delete the document.` };
+    const gross = sum(Object.values(mm.amounts)); const tds = num(mm.tdsRegular) + num(mm.tdsOneTime) + sum(Object.values(mm.tds || {}));
+    return {
+      changes: [`<b>${esc(month)}</b> in ${esc(lbl)} → Salary income is cleared: salary ${fmt(gross)}, TDS ${fmt(tds)} and its “received” mark, along with any changes you've made to that month since.`],
+      notes: ['If you already sent the Salary income totals to Income &amp; tax, those figures stay until you send them again.'],
+      apply: async () => { y.monthly.months[e.month] = blankMonth(); await putYearDoc(e.ay, y, 'before-remove-doc'); },
+      done: `${month} in ${lbl} was cleared.`,
+    };
+  }
+  if (d.kind === 'return') {
+    if (y.sourceDocId !== d.id) return { ...none, notes: [`${lbl} has been replaced since it was recorded from this return, so it's left as it is.`] };
+    const notes = []; const next = nextAY(e.ay);
+    if (years.includes(next)) notes.push(`If ${yearInfo(next).ayLabel} took its opening values from ${lbl}, they're left as they are. Check Assets &amp; liabilities there afterwards.`);
+    if (e.backup) {
+      return {
+        changes: [`<b>${esc(lbl)}</b> goes back to the version from before this return was imported.`],
+        notes,
+        apply: async () => {
+          const v = await api(`${yearsUrl(e.ay)}/versions/${encodeURIComponent(e.backup)}`);
+          await putYearDoc(e.ay, v, 'before-remove-doc');
+          const back = docs.find(x => x.id === v.sourceDocId); // the return that version was recorded from is current again
+          if (back?.effects?.replacedBy) { const { replacedBy, ...rest } = back.effects; await updateDoc(back.id, { effects: rest }).catch(() => {}); }
+        },
+        done: `${lbl} is back as it was before the import.`,
+      };
+    }
+    return {
+      changes: [`<b>${esc(lbl)}</b> is removed from the app${y.locked ? ', although it\'s locked' : ''}. It was recorded from this return. A copy is kept in that year's backups.`],
+      notes,
+      apply: async () => { await api(yearsUrl(e.ay), { method: 'DELETE' }); years = years.filter(x => x !== e.ay); },
+      done: `${lbl} was removed.`,
+    };
+  }
+  if (e.checklist && e.ticked) {
+    const item = DOC_ITEMS[e.checklist] || e.checklist;
+    const others = docs.filter(x => x.id !== d.id && x.ay === e.ay && x.checklist === e.checklist);
+    if (others.length) {
+      return { ...none, notes: [`“${esc(item)}” stays ticked in ${esc(lbl)}: ${esc(docTitle(others[0]))} covers it too.`],
+        // the tick is that document's to undo now
+        apply: async () => { if (!others.some(x => x.effects?.ticked)) await updateDoc(others[0].id, { effects: { ...others[0].effects, ay: e.ay, checklist: e.checklist, ticked: true } }); } };
+    }
+    if (!y.checklist.done[e.checklist]) return none;
+    if (y.locked) return { ...none, notes: [`${esc(lbl)} is locked, so “${esc(item)}” stays ticked in its checklist.`] };
+    return {
+      changes: [`“${esc(item)}” is unticked in ${esc(lbl)} → Documents.`], notes: [],
+      apply: async () => { delete y.checklist.done[e.checklist]; await putYearDoc(e.ay, y); },
+      done: `“${item}” was unticked in ${lbl}.`,
+    };
+  }
+  return none;
+}
+
+async function removeDocument(id) {
+  const d = docs.find(x => x.id === id); if (!d) return;
+  let plan;
+  try { plan = await removalPlan(d); } catch (err) { alert(`Couldn't check what ${docTitle(d)} filled in: ${err.message}`); return; }
+  if (plan.block) { alert(plan.block); return; }
+  const html = `<p><b>${esc(docTitle(d))}</b>${d.label && d.label !== d.name ? ` <span class="muted">(${esc(d.name)})</span>` : ''} is deleted from this computer for good.</p>
+    ${plan.changes.length ? `<div class="warn"><b>Your figures change too:</b><ul>${plan.changes.map(c => `<li>${c}</li>`).join('')}</ul></div>`
+      : '<p class="muted">No figures change: it doesn\'t fill in anything now.</p>'}
+    ${plan.notes.map(n => `<div class="help">${n}</div>`).join('')}`;
+  if (!await askDialog({ title: `Delete ${docTitle(d)}?`, html, ok: plan.changes.length ? 'Delete and undo its changes' : 'Delete', danger: true, typeToConfirm: 'delete' })) return;
+  try { await plan.apply(); } catch (err) { alert(`Couldn't undo what it filled in, so the document was kept: ${err.message}`); return; }
+  let failed = '';
+  try { await deleteDocFile(d.id); } catch (err) { failed = ` The file itself couldn't be deleted: ${err.message}`; }
+  if (undoInfo?.docIds?.includes(d.id)) setUndo(null); // that undo would put back what was just taken out
+  docNotice = { cls: failed ? 'warn' : 'ok', html: `Deleted <b>${esc(docTitle(d))}</b>.${plan.done ? ` ${esc(plan.done)}` : ''}${esc(failed)}` };
+  if (plan.changes.length) await reloadAfterDocChange(d.effects.ay);
+  render();
+}
+
 
 /* ---------- input builders ---------- */
 function inp(path, { type = 'text', ph = '', cls = '', signed = false, safe = false } = {}) {
@@ -1041,6 +1407,7 @@ views.monthly = () => {
         <button class="secondary" data-action="mo-clear">Clear month</button>
         ${i < 11 ? `<button class="secondary" data-action="month" data-idx="${i + 1}">Next: ${L[i + 1].short} →</button>` : ''}
       </p>
+      ${mm.docId && docs.some(d => d.id === mm.docId) ? `<p class="muted">Filled from <a href="${docsUrl(mm.docId)}" target="_blank" rel="noopener">${esc(docTitle(docs.find(d => d.id === mm.docId)))}</a>, kept in the Profile.</p>` : ''}
       <p class="muted">${mm.received
         ? 'This month counts as actual income and tax paid.'
         : 'Not received yet, so it counts as a projection. Once your payslip arrives, enter the amounts and tick <b>Mark as received</b>. Grey numbers are projections; type a value to plan a different amount (e.g. an expected bonus).'}
@@ -1080,7 +1447,7 @@ views.monthly = () => {
   ${mode !== 'year' ? `<section class="panel">
     <p style="margin-top:0"><button class="secondary" data-action="mo-card">Import a tax card (PDF)</button>
       <input type="file" id="taxCardPdf" accept="application/pdf,.pdf" hidden>
-      <span class="muted">Optional: the monthly Tax Card PDF from accordHRM fills that month's salary and TDS.</span></p>
+      <span class="muted">Optional: the monthly Tax Card PDF from accordHRM fills that month's salary and TDS. The file is kept in the Profile.</span></p>
     <div class="chips">${chips}</div>
     <p class="muted" style="margin:6px 0 12px">${calc('mo_receivedLabel')} · <span class="dot st-actual"></span>received <span class="dot st-planned"></span>planned <span class="dot st-projected"></span>projected${mode === 'ytd' ? ' <span class="dot st-carry"></span>in the totals' : ''}</p>
     ${editor}
@@ -1219,38 +1586,36 @@ function matchComponent(comps, name) {
 
 let cardResult = null; // transient: summary of the last tax card import
 
+// Salary income → Import a tax card: the same as adding it on the Profile, which keeps the file.
 async function importTaxCard(file) {
   if (!file) return;
-  try {
-    const res = await fetch('/api/pdf-text', { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
-    const out = await res.json();
-    if (!res.ok) throw new Error(out.error || 'The server could not read the file.');
-    const card = parseTaxCard(out.pages);
-    if (applyTaxCard(card, file.name)) { scheduleSave(); render(); $('#cardResult')?.scrollIntoView({ block: 'start' }); }
-  } catch (e) {
-    alert(e.message);
-  }
+  let card;
+  try { card = parseTaxCard(await readPdf(file)); } catch (e) { alert(e.message); return; }
+  await addTaxCardDoc(file, card);
 }
 
-// Fill the card's month in Salary income. Returns false if nothing was changed.
+// Why a tax card can't fill its month in the open year (its own year), or ''.
+function taxCardBlock(card) {
+  const s = state, L = monthLabels(s.assessmentYear), i = card.monthIdx;
+  if (s.locked) return `${yearInfo(s.assessmentYear).ayLabel} is locked (filed). Unlock it in Settings first, then add the tax card again.`;
+  if (i <= num(s.monthly.carryIn.through)) return `${L[i].long} is included in your totals on Salary income ("My totals cover"). Choose "Month by month", or make the totals end before ${L[i].long}, then add the card again.`;
+  return '';
+}
+// What adding a tax card would overwrite, or reasons to doubt it's the right person's.
+function taxCardWarnings(card) {
+  const s = state, L = monthLabels(s.assessmentYear), i = card.monthIdx, mm = s.monthly.months[i], out = [];
+  const myTin = s.profile.tin.replace(/\D/g, '');
+  if (card.tin && myTin && card.tin !== myTin) out.push(`This tax card is for ${card.employee} (TIN ${card.tin}), not ${personName()} (TIN ${s.profile.tin}).`);
+  const hasData = mm.received || Object.values(mm.amounts).some(x => !isBlank(x)) || !isBlank(mm.tdsRegular) || !isBlank(mm.tdsOneTime);
+  const prior = mm.docId && docs.find(d => d.id === mm.docId);
+  if (hasData) out.push(`${L[i].long} already has values${prior ? ` from ${docTitle(prior)}` : ''}. The tax card's replace them${prior ? `, and ${docTitle(prior)} stays in the profile without filling anything` : ''}.`);
+  return out;
+}
+
+// Fill the card's month in Salary income. Check taxCardBlock and taxCardWarnings first.
 function applyTaxCard(card, fileName) {
   const s = state, m = s.monthly, L = monthLabels(s.assessmentYear), i = card.monthIdx;
-  if (card.ay !== s.assessmentYear) {
-    const lbl = yearInfo(card.ay).ayLabel;
-    alert(`This tax card is for income year ${card.incomeYear} (${lbl}), but ${yearInfo(s.assessmentYear).ayLabel} is open. `
-      + (years.includes(card.ay) ? `Switch to ${lbl} with the year selector, then import it again.` : `Create ${lbl} first (the "Start" button at the top, or Settings → Years), then import it again.`));
-    return false;
-  }
-  const myTin = s.profile.tin.replace(/\D/g, '');
-  if (card.tin && myTin && card.tin !== myTin && !confirm(`This tax card is for ${card.employee} (TIN ${card.tin}), not ${personName()} (TIN ${s.profile.tin}). Import it anyway?`)) return false;
-  if (i <= num(m.carryIn.through)) {
-    alert(`${L[i].long} is included in your totals on Salary income ("My totals cover"). Choose "Month by month", or make the totals end before ${L[i].long}, then import the card again.`);
-    return false;
-  }
   const mm = m.months[i];
-  const hasData = mm.received || Object.values(mm.amounts).some(x => !isBlank(x)) || !isBlank(mm.tdsRegular) || !isBlank(mm.tdsOneTime);
-  if (hasData && !confirm(`${L[i].long} already has values. Replace them with the tax card's?`)) return false;
-
   const filled = [], added = [];
   mm.amounts = {}; mm.tds = {};
   for (const h of card.heads) {
@@ -1288,7 +1653,6 @@ function applyTaxCard(card, fileName) {
   if (card.earlyFiling) notes.push(`The card counts ${fmt(card.earlyFiling)} of "tax reduction for early return filing" as tax already paid. It isn't deducted from your salary, so it isn't entered here.`);
   cardResult = { fileName, month: L[i].long, filled, added, tdsRegular: card.tdsRegular, tdsOneTime: card.tdsOneTime, notes, ruleDiffs,
     card: { taxable: card.taxable, grossTax: card.grossTax, taxPayable: card.taxPayable, investment: card.investment }, rules: { thr, bands, ...card } };
-  return true;
 }
 
 // Set this year's tax rules to the ones the tax card used (only the parts the card shows).
@@ -1306,7 +1670,7 @@ function cardResultHtml() {
   const x = cardResult; if (!x) return '';
   const rows = x.filled.map(([n, a]) => `<tr><td>${esc(n)}</td><td class="r">${fmt(a)}</td></tr>`).join('');
   return `<section class="panel" id="cardResult">
-    <div class="ok">Filled <b>${esc(x.month)}</b> from <b>${esc(x.fileName)}</b> and marked it received.</div>
+    <div class="ok">Filled <b>${esc(x.month)}</b> from <b>${esc(x.fileName)}</b> and marked it received. The file is kept in the <a href="#profile" data-action="tab" data-tab="profile">Profile</a>; deleting it there clears the month again.</div>
     <table class="grid"><tbody>${rows}
       <tr><td>Regular monthly TDS on salary</td><td class="r">${fmt(x.tdsRegular)}</td></tr>
       ${x.tdsOneTime ? `<tr><td>One-time TDS</td><td class="r">${fmt(x.tdsOneTime)}</td></tr>` : ''}</tbody></table>
@@ -1339,11 +1703,17 @@ views.checklist = () => {
   const naBtn = id => `<button class="na-toggle" data-action="ck-na" data-id="${id}" title="${na[id] ? 'This applies to me after all' : "Doesn't apply to me: leave it out of the progress"}">${na[id] ? 'Applies' : 'N/A'}</button>`;
   const cls = id => (na[id] ? 'na' : done[id] ? 'done' : '');
   const box = id => `<input type="checkbox" id="ck-${id}" data-bind="checklist.done.${id}" data-type="bool" data-rerender="1" ${done[id] && !na[id] ? 'checked' : ''} ${na[id] ? 'disabled' : ''}>`;
-  const item = (id, text) => `<div class="check-item ${cls(id)}">${box(id)}<label for="ck-${id}">${esc(text)}${na[id] ? ' <span class="na-tag">Not applicable</span>' : ''}</label>${naBtn(id)}</div>`;
+  const ay = state.assessmentYear;
+  const files = id => docs.filter(d => (d.ay === ay && d.checklist === id) || (id === 'doc-prev' && d.kind === 'return' && d.ay === prevAY(ay)));
+  const attach = id => (DOC_ITEMS[id] ? `<button class="na-toggle" data-action="doc-attach" data-id="${id}" title="Keep a copy in the Profile and tick this item">Attach</button>` : '');
+  const links = id => files(id).map(d => `<a href="${docsUrl(d.id)}" target="_blank" rel="noopener">📎 ${esc(docTitle(d))}</a>`).join('');
+  const item = (id, text) => `<div class="check-item ${cls(id)}">${box(id)}<div class="ck-main"><label for="ck-${id}">${esc(text)}${na[id] ? ' <span class="na-tag">Not applicable</span>' : ''}</label>
+    ${links(id) ? `<div class="doc-links">${links(id)}</div>` : ''}</div>${na[id] ? '' : attach(id)}${naBtn(id)}</div>`;
   const secs = checklistDef(state).map(sec => `<section class="panel"><h3>${sec.section}</h3>${sec.items.map(i => item(i.id, i.text)).join('')}</section>`).join('');
   const custom = state.checklist.custom.map((c, i) => `<div class="check-item ${cls(c.id)}">${box(c.id)}${inp(`checklist.custom.${i}.text`, { ph: 'Your own item' })}${naBtn(c.id)}<button class="icon" data-action="del" data-list="checklist.custom" data-idx="${i}">✕</button></div>`).join('');
   return `<div class="progress"><div id="progBar" style="width:0%"></div></div><p class="muted">${calc('checkLabel')}</p>
-    <p class="muted">Mark anything that doesn't apply to you as <b>N/A</b>: it's left out of the progress, so the checklist can reach 100%.</p>
+    <p class="muted">Mark anything that doesn't apply to you as <b>N/A</b>: it's left out of the progress, so the checklist can reach 100%. <b>Attach</b> keeps a copy of a document in the <a href="#profile" data-action="tab" data-tab="profile">Profile</a>.</p>
+    <input type="file" id="docFile" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>
     ${secs}
     <section class="panel"><h3>My items</h3><p class="muted">Custom items carry over to next year (unticked).</p>${custom}
     <button class="add" data-action="add" data-list="checklist.custom" data-tpl="custom">+ Add item</button></section>`;
@@ -1988,7 +2358,8 @@ function navHtml(c) {
     const ss = stepState(st.id, state, c);
     h += item(st.id, st.nav, ss.state === 'done' ? '✓' : ss.state === 'warn' ? '!' : STEP_OF[st.id].n, `st-${ss.state}`);
   }
-  return `${h}<div class="nav-group">More</div>${item('history', 'All years', '≡', 'plain')}${item('settings', 'Settings', '⋯', 'plain')}`;
+  const initial = esc((personName().trim()[0] || '?').toUpperCase());
+  return `${h}<div class="nav-group">More</div>${item('profile', 'Profile', initial, 'plain')}${item('history', 'All years', '≡', 'plain')}${item('settings', 'Settings', '⋯', 'plain')}`;
 }
 
 function pageHead(id) {
@@ -2401,16 +2772,33 @@ function draftFromReturn(r, fileName) {
 
 async function importReturnPdf(file) {
   if (!file) return;
-  try {
-    const res = await fetch('/api/pdf-text', { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
-    const out = await res.json();
-    if (!res.ok) throw new Error(out.error || 'The server could not read the file.');
-    pastDraft = draftFromReturn(parseReturn(out.pages), file.name);
-    render();
-    $('#pastImport')?.scrollIntoView({ block: 'start' });
-  } catch (e) {
-    alert(e.message);
-  }
+  let r;
+  try { r = parseReturn(await readPdf(file)); } catch (e) { alert(e.message); return; }
+  await startReturnDoc(file, r);
+}
+
+// Which person in the app a return belongs to, by TIN first, then by name. null if it can't tell.
+const nameWords = n => String(n || '').toLowerCase().split(/[^a-z\u0980-\u09ff]+/).filter(w => w.length >= 3);
+const namesMatch = (a, b) => { const B = nameWords(b); return nameWords(a).some(w => B.includes(w)); };
+async function returnOwner(r) {
+  if (!r) return null;
+  const tin = (r.tin || '').replace(/\D/g, '');
+  const profiles = await Promise.all(people.map(async p => {
+    if (p.id === person) return { ...p, profile: state.profile };
+    const ys = p.years || [];
+    try { return { ...p, profile: ys.length ? (await api(yearsUrl(ys[ys.length - 1], p.id))).profile || {} : {} }; } catch { return { ...p, profile: {} }; }
+  }));
+  const byTin = tin && profiles.find(p => (p.profile.tin || '').replace(/\D/g, '') === tin);
+  if (byTin) return { id: byTin.id, name: byTin.name, by: 'TIN' };
+  const byName = profiles.filter(p => namesMatch(r.name, p.profile.name) || namesMatch(r.name, p.name));
+  return byName.length === 1 ? { id: byName[0].id, name: byName[0].name, by: 'name' } : null;
+}
+
+async function moveImportTo(pid) {
+  const d = pastDraft; if (!d) return;
+  await switchPerson(pid);
+  pastDraft = d; tab = d.fromProfile ? 'profile' : 'settings'; history.replaceState(null, '', `#${tab}`);
+  render(); $('#pastImport')?.scrollIntoView({ block: 'start' });
 }
 
 // What the imported year will look like, checked against the return's own figures.
@@ -2419,7 +2807,9 @@ function importChecks(d) {
   const doc = yearFromReturn(d); const c = compute(doc);
   const out = [];
   const same = (a, b2) => Math.round(a) === Math.round(b2);
-  if (state.profile.tin && r.tin && state.profile.tin.replace(/\D/g, '') !== r.tin) out.push(['bad', `This return is for TIN ${r.tin} (${r.name}), but ${personName() || 'this person'}'s TIN is ${state.profile.tin}. Switch to the right person before saving.`]);
+  if (d.owner && d.owner.id !== person) out.push(['bad', `This return is ${r.name}'s${r.tin ? ` (TIN ${r.tin})` : ''}, and matches ${d.owner.name} in the app by ${d.owner.by}, not ${personName()}. Saving here would put it in ${personName()}'s returns.`, d.owner]);
+  else if (state.profile.tin && r.tin && state.profile.tin.replace(/\D/g, '') !== r.tin) out.push(['bad', `This return is for TIN ${r.tin} (${r.name}), but ${personName() || 'this person'}'s TIN is ${state.profile.tin}. Switch to the right person before saving.`]);
+  else if (!state.profile.tin && r.name && state.profile.name && !namesMatch(r.name, state.profile.name)) out.push(['warn', `This return is ${r.name}'s, but the name in ${personName()}'s profile is ${state.profile.name}. Check it's the right person before saving.`]);
   if (years.includes(ay)) out.push(['warn', `${lbl} is already in the app. Saving replaces it (a backup is kept).`]);
   const taxOk = same(c.grossTax, r.tax.gross) && same(c.rebate, r.tax.rebate) && same(c.netTax, r.tax.payable);
   out.push(taxOk ? ['ok', `Tax matches the return: gross ${fmt(r.tax.gross)}, rebate ${fmt(r.tax.rebate)}, payable ${fmt(r.tax.payable)}.`]
@@ -2453,8 +2843,10 @@ function importReviewHtml(d) {
     if (doc.expenses.loanInterest) det.push(row('Expense: loan interest', doc.expenses.loanInterest));
   }
   if (doc.submission.taxPaid) det.push(row('Paid with the return', `${fmt(num(doc.submission.taxPaidAmount))} on ${doc.submission.taxPaidDate}, challan ${doc.submission.taxPaidChallan}`));
+  const ay = `${d.ayStart}-${num(d.ayStart) + 1}`;
   return `<div id="pastImport" class="ok">Read <b>${esc(d.fileName)}</b>: the ${yearInfo(r.ay).ayLabel} return. Check the figures, then click <b>Save as that year</b> at the bottom.</div>
-    ${out.map(([k, t]) => `<div class="${cls[k]}">${esc(t)}</div>`).join('')}
+    ${d.file ? `<div class="help">Saving keeps the PDF in ${esc(personName())}'s Profile. Deleting it there later ${years.includes(ay) ? `puts ${yearInfo(ay).ayLabel} back as it is now` : `removes ${yearInfo(ay).ayLabel} again`}.</div>` : ''}
+    ${out.map(([k, t, who]) => `<div class="${cls[k]}">${esc(t)}${who ? ` <button data-action="past-move" data-pid="${esc(who.id)}" data-lock-safe="1">Import into ${esc(who.name)} instead</button>` : ''}</div>`).join('')}
     <details class="tips"><summary>Also from the return: income, tax, rebate and expenses (${det.length} items)</summary><div>
       <table class="grid"><tbody>${det.join('')}</tbody></table></div></details>`;
 }
@@ -2579,20 +2971,46 @@ async function savePastYear() {
   const ay = `${y}-${y + 1}`; const lbl = yearInfo(ay).ayLabel;
   const chk = pastDraftCalc(d);
   const tin = d.imp?.tin; const myTin = state.profile.tin.replace(/\D/g, '');
-  if (tin && myTin && tin !== myTin && !confirm(`This return is for TIN ${tin}, not ${personName()}'s (${state.profile.tin}). Save it under ${personName()} anyway?`)) return;
+  const other = d.owner && d.owner.id !== person ? d.owner : null;
+  if (other && !confirm(`This return is ${d.imp.name}'s${tin ? ` (TIN ${tin})` : ''}, which matches ${other.name} in the app, not ${personName()}.\n\nSave it under ${personName()} anyway? (Cancel, then use "Import into ${other.name} instead".)`)) return;
+  if (!other && tin && myTin && tin !== myTin && !confirm(`This return is for TIN ${tin}, not ${personName()}'s (${state.profile.tin}). Save it under ${personName()} anyway?`)) return;
   if (chk.diff !== 0 && !confirm(`The figures don't add up (difference ${fmt(chk.diff)}). Save anyway?`)) return;
   if (years.includes(ay) && !confirm(`${lbl} already exists in the app. Replace it with these figures? (A backup is kept.)`)) return;
   const doc = yearFromReturn(d);
   await save();
-  await api(yearsUrl(ay), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc) });
+  // keep what's there now, so the import can be undone
+  let before = null;
+  if (years.includes(ay)) {
+    try { before = await api(yearsUrl(ay)); } catch (e) { alert(`Couldn't read ${lbl} to keep it for undo, so nothing was saved: ${e.message}`); return; }
+  }
+  // keep the PDF in the profile; the year names it, so deleting the document can take the year out again
+  let rec = null;
+  if (d.file) {
+    try { rec = await uploadDoc(d.file, { kind: 'return', ay, label: `Return, ${lbl}` }); doc.sourceDocId = rec.id; }
+    catch (e) { if (!confirm(`Couldn't keep the PDF in ${personName()}'s profile (${e.message}). Save ${lbl} without it?`)) return; }
+  }
+  let put;
+  try { put = await putYear(ay, doc, 'before-import'); }
+  catch (e) { if (rec) await deleteDocFile(rec.id).catch(() => {}); alert(`Couldn't save ${lbl}: ${e.message}`); return; }
+  const replaced = before?.sourceDocId ? docs.find(x => x.id === before.sourceDocId) : null; // the return it was recorded from before
+  if (rec) {
+    await updateDoc(rec.id, { effects: { ay, created: !before, backup: put.backup || '' } }).catch(() => {});
+    if (replaced) await updateDoc(replaced.id, { effects: { ...replaced.effects, replacedBy: rec.id } }).catch(() => {});
+  }
   if (!years.includes(ay)) { years.push(ay); years.sort(); }
-  pastDraft = null; historyData = null;
-  if (ay === state.assessmentYear) { await loadYear(ay); alert(`${lbl} saved.`); return; } // the open year was replaced
+  const undo = { pid: person, text: `Imported ${d.fileName || 'a return'} into ${personName()}'s ${lbl}${before ? ', replacing what was there' : ''}.`, items: [{ ay, before }],
+    docIds: rec ? [rec.id] : [], docEffects: rec && replaced ? [{ id: replaced.id, effects: replaced.effects }] : [], at: new Date().toISOString() };
+  setUndo(undo);
+  pastDraft = null; historyData = null; versions = null;
+  if (ay === state.assessmentYear) { await loadYear(ay); return; } // the open year was replaced; the undo bar says so
   const offers = ay === prevAY(state.assessmentYear) && !state.locked ? followingYearUpdates(doc) : [];
   if (ay === prevAY(state.assessmentYear)) prevDoc = doc;
   if (offers.length && confirm(`${lbl} saved. Update ${yearInfo(state.assessmentYear).ayLabel} from it now?\n\n${offers.map(o => `• ${o.text}`).join('\n')}`)) {
-    offers.forEach(o => o.apply()); scheduleSave();
-  } else if (!offers.length) alert(`${lbl} saved.`);
+    const cur = state.assessmentYear; const curBefore = clone(state);
+    offers.forEach(o => o.apply());
+    try { await putYear(cur, state, 'before-import'); dirty = false; setStatus('Saved'); } catch { scheduleSave(); }
+    setUndo({ ...undo, text: `${undo.text.slice(0, -1)}, and updated ${yearInfo(cur).ayLabel} from it.`, items: [...undo.items, { ay: cur, before: curBefore }] });
+  }
   renderYearSelect(); render();
 }
 
@@ -2614,7 +3032,7 @@ function pastReturnForm() {
   if (!pastDraft) {
     return `<p><button data-action="past-import" data-lock-safe="1">Import a return PDF</button>
       <button class="secondary" data-action="past-start" data-lock-safe="1">Enter the figures by hand</button>${picker}</p>
-      <p class="muted">To get the PDF: on etaxnbr.gov.bd open the filed return's <b>Return View</b>, print it and choose <b>Save as PDF</b>. The file is read on this computer and isn't kept.</p>`;
+      <p class="muted">To get the PDF: on etaxnbr.gov.bd open the filed return's <b>Return View</b>, print it and choose <b>Save as PDF</b>. It's read on this computer, and kept in this person's <a href="#profile" data-action="tab" data-tab="profile">Profile</a> once you save the year.</p>`;
   }
   const n = path => inp(path, { type: 'num' });
   const acqOpts = { '': '—', Purchase: 'Purchase', Gift: 'Gift', Inheritance: 'Inheritance', Other: 'Other' };
@@ -2730,6 +3148,11 @@ views.settings = () => {
     ${pastReturnForm()}
   </section>
   <section class="panel">
+    <h3>Earlier versions of ${lbl}</h3>
+    <p class="muted">A copy is kept each time this year changes: one a minute while you type (the last 30), plus one before every import, undo or restore. Restore one to put the year back as it was, for example after importing the wrong file.</p>
+    ${versionsHtml()}
+  </section>
+  <section class="panel">
     <h3>Year-end values</h3>
     <p>Saving freezes this year's closing assets, liabilities, net wealth and expenses as filed. Next year takes its opening values from them, and its Expenditure page shows them as "Last year". Locking the year saves them too.</p>
     ${yearEndStatus()}
@@ -2742,7 +3165,7 @@ views.settings = () => {
   </section>
   <section class="panel">
     <h3>Person</h3>
-    <p>These returns belong to <b>${esc(personName())}</b>. Each person has their own years, carry-overs and backups, in <code>data/people/${esc(person)}/</code>. Switch or add people from the <b>Person</b> list at the top.</p>
+    <p>These returns belong to <b>${esc(personName())}</b>. Each person has their own years, carry-overs, backups and documents, in <code>data/people/${esc(person)}/</code>. Switch or add people from the <b>Person</b> list at the top. Their documents are on the <a href="#profile" data-action="tab" data-tab="profile">Profile</a>.</p>
     <div class="actions"><button class="secondary" data-action="rename-person" data-lock-safe="1">Rename</button>
       <button class="secondary" data-action="remove-person" data-lock-safe="1">Remove from the app</button></div>
   </section>
@@ -2753,6 +3176,55 @@ views.settings = () => {
       <button class="secondary" data-action="export-all" data-lock-safe="1">Download all-years summary (CSV)</button></div>
     <p class="muted">Raw data is in <code>data/people/${esc(person)}/${state.assessmentYear}.json</code> in the app folder, with automatic backups in <code>data/people/${esc(person)}/backups/</code>.</p>
   </section>`;
+};
+
+views.profile = () => {
+  const p = state.profile; const lbl = yearInfo(state.assessmentYear).ayLabel;
+  const byYear = {};
+  for (const d of docs) (byYear[d.ay || ''] ||= []).push(d);
+  const ays = Object.keys(byYear).sort().reverse(); // newest year first, "no year" last
+  const open = d => `<a href="${docsUrl(d.id)}" target="_blank" rel="noopener">${esc(docTitle(d))}</a>`;
+  const row = d => `<tr><td><span class="doc-kind k-${esc(d.kind)}">${DOC_KIND[d.kind] || 'Document'}</span> ${open(d)}
+      ${d.label && d.label !== d.name ? `<div class="muted small">${esc(d.name)}</div>` : ''}</td>
+    <td>${esc(docEffectText(d))}</td>
+    <td class="muted nowrap">${esc((d.addedAt || '').slice(0, 10))}<div class="small">${fmtSize(d.size)}</div></td>
+    <td class="r nowrap"><a class="button secondary small" href="${docsUrl(d.id)}" target="_blank" rel="noopener">Open</a>
+      <button class="secondary small danger-hover" data-action="doc-remove" data-id="${esc(d.id)}" data-lock-safe="1">Delete…</button></td></tr>`;
+  const list = ays.length ? ays.map(ay => `<h3 class="doc-year">${ay ? `${yearInfo(ay).ayLabel} <span class="muted">· income year ${yearInfo(ay).iyLabel}</span>` : 'No year'}</h3>
+    <div class="table-scroll"><table class="grid docs"><thead><tr><th>Document</th><th>What it fills in</th><th>Added</th><th></th></tr></thead>
+    <tbody>${byYear[ay].sort((a, b) => String(b.addedAt).localeCompare(String(a.addedAt))).map(row).join('')}</tbody></table></div>`).join('')
+    : `<p class="empty-docs">No documents yet. Add a tax card, a filed return, or a certificate or statement you want to keep with ${esc(personName())}'s returns.</p>`;
+  const chips = years.map(y => `<button class="chip ${y === state.assessmentYear ? 'active' : ''}" data-action="open-year" data-ay="${y}" data-lock-safe="1">${yearInfo(y).ayLabel}</button>`).join('');
+  return `<div class="page-head"><div class="eyebrow">Profile</div><h1>${esc(personName())}</h1>
+      <p class="lead">${esc(personName())}'s documents and details. Each person in the app has their own profile: switch with the <b>Person</b> list at the top.</p></div>
+    ${docNotice ? `<div class="${docNotice.cls} notice"><span>${docNotice.html}</span><button class="icon" data-action="doc-notice-dismiss" data-lock-safe="1" title="Dismiss">✕</button></div>` : ''}
+    ${pastDraft?.fromProfile ? `<section class="panel"><h3>Review the return before saving it</h3>${pastReturnForm()}</section>` : ''}
+    <section class="panel">
+      <div class="panel-head"><h3>Documents</h3>
+        <button data-action="doc-add" data-lock-safe="1">+ Add a document</button>
+        <input type="file" id="docFile" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" data-lock-safe="1" hidden></div>
+      <details class="tips"><summary>What adding a document does</summary><div><ul>
+        <li><b>Monthly tax card</b> (accordHRM PDF): fills that month in Salary income.</li>
+        <li><b>Filed return</b> (the Return View PDF): records that year from it, after you check the figures.</li>
+        <li><b>Anything else</b>, such as a certificate, a statement or a photo of a receipt: kept with the year you choose, and it can tick that item in the Documents checklist.</li>
+      </ul><p class="muted">Before a document fills anything in, the app shows you what will change. Deleting one undoes what it filled in, and asks you to type “delete” first.</p></div></details>
+      ${list}
+    </section>
+    <section class="panel">
+      <h3>Details</h3>
+      <table class="grid kv"><tbody>
+        <tr><td>Name in the app</td><td>${esc(personName())}</td></tr>
+        <tr><td>Name on the return (${esc(lbl)})</td><td>${esc(p.name) || '<span class="muted">not set</span>'}</td></tr>
+        <tr><td>TIN</td><td>${esc(p.tin) || '<span class="muted">not set: add it in Settings, so returns and tax cards are matched to the right person</span>'}</td></tr>
+        <tr><td>Taxpayer category</td><td>${esc(TAXPAYER_CATS[p.category] || p.category)}</td></tr>
+      </tbody></table>
+      <p class="muted">Name on the return, TIN and category belong to each year. Change them in <a href="#settings" data-action="tab" data-tab="settings">Settings</a>.</p>
+      <h3 style="margin-top:16px">Years</h3>
+      <div class="chips">${chips || '<span class="muted">None yet.</span>'}</div>
+      <div class="actions"><button class="secondary" data-action="rename-person" data-lock-safe="1">Rename</button>
+        <button class="secondary" data-action="remove-person" data-lock-safe="1">Remove from the app</button></div>
+      <p class="muted">Files are kept in <code>data/people/${esc(person)}/docs/</code> on this computer.</p>
+    </section>`;
 };
 
 /* ---------- CSV import ---------- */
@@ -2903,7 +3375,7 @@ function yearBannerHtml() {
 
 function render() {
   const isStep = !!STEP_OF[tab];
-  $('#main').innerHTML = (tab !== 'history' ? yearBannerHtml() : '') + (isStep ? pageHead(tab) : '') + views[tab]() + (isStep ? stepNavHtml(tab) : '');
+  $('#main').innerHTML = undoBarHtml() + (tab !== 'history' && tab !== 'profile' ? yearBannerHtml() : '') + (isStep ? pageHead(tab) : '') + views[tab]() + (isStep ? stepNavHtml(tab) : '');
   renderYearSelect(); // keeps the year badge (e.g. "locked") current
   if (state.locked) {
     $('#main').querySelectorAll('input, select, textarea, button').forEach(el => {
@@ -2961,6 +3433,7 @@ document.addEventListener('change', e => {
   if (e.target.id === 'csvFile') return loadCsvFile(e.target.files[0]);
   if (e.target.id === 'taxCardPdf') { const f = e.target.files[0]; e.target.value = ''; if (!state.locked) importTaxCard(f); return; }
   if (e.target.id === 'returnPdf') { const f = e.target.files[0]; e.target.value = ''; return importReturnPdf(f); }
+  if (e.target.id === 'docFile') { const f = e.target.files[0]; const it = attachTo; e.target.value = ''; attachTo = null; return addDocument(f, it); }
   if (e.target.id === 'yearSelect') {
     if (e.target.value === '__next') { renderYearSelect(); return startNextYear(); }
     return loadYear(e.target.value);
@@ -3002,6 +3475,15 @@ document.addEventListener('click', async e => {
   if (a === 'scroll') { e.preventDefault(); document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
   if (a === 'start-next') return startNextYear();
   if (a === 'toggle-entered') { hideEntered = !hideEntered; render(); return; }
+  if (a === 'undo-import') return undoImport();
+  if (a === 'undo-dismiss') { setUndo(null); render(); return; }
+  if (a === 'versions-show') return loadVersions();
+  if (a === 'versions-hide') { versions = null; render(); return; }
+  if (a === 'version-restore') return restoreVersion(b.dataset.name);
+  if (a === 'past-move') return moveImportTo(b.dataset.pid);
+  if (a === 'doc-add') { attachTo = null; $('#docFile').click(); return; }
+  if (a === 'doc-remove') return removeDocument(b.dataset.id);
+  if (a === 'doc-notice-dismiss') { docNotice = null; render(); return; }
   if (state.locked && !['month', 'copy', 'print', 'export-year', 'export-all', 'open-year', 'go-year', 'create-year', 'save-yearend', 'past-start', 'past-import', 'past-cancel', 'past-save', 'rename-person', 'remove-person', 'confirm-paid', 'undo-paid', 'confirm-submitted', 'undo-submitted', 'ack-sent', 'ack-undo', 'ack-add-bank', 'ack-del-bank', 'ack-suggest'].includes(a)) return;
   if (a === 'add') { getPath(state, b.dataset.list).push(TPL[b.dataset.tpl]()); }
   else if (a === 'del') {
@@ -3024,11 +3506,13 @@ document.addEventListener('click', async e => {
   else if (a === 'month') { e.preventDefault(); selMonth = +b.dataset.idx; render(); return; }
   else if (a === 'mo-copy') { if (!copyPrevMonth()) return; }
   else if (a === 'mo-clear') {
-    if (!confirm('Clear all values for this month?')) return;
+    const src = docs.find(d => d.id === state.monthly.months[selMonth].docId);
+    if (!confirm(`Clear all values for this month?${src ? `\n\nIt was filled from ${docTitle(src)}, which stays in the Profile.` : ''}`)) return;
     state.monthly.months[selMonth] = blankMonth();
   }
   else if (a === 'mo-push') { pushMonthlyToIncome(); }
   else if (a === 'mo-card') { $('#taxCardPdf').click(); return; }
+  else if (a === 'doc-attach') { attachTo = b.dataset.id; $('#docFile').click(); return; }
   else if (a === 'card-dismiss') { cardResult = null; render(); return; }
   else if (a === 'card-rules') { if (!confirm("Update this year's tax rules (Settings → Tax rules) to the tax card's?")) return; applyCardRules(); }
   else if (a === 'bal-all-exp' || a === 'bal-all-asset') {
@@ -3151,5 +3635,6 @@ function loadCsvFile(file) {
   person = people.some(p => p.id === saved) ? saved : people[0].id;
   years = people.find(p => p.id === person).years;
   renderPersonSelect();
+  await loadDocs();
   await loadYear(years.length ? years[years.length - 1] : defaultAY());
 })();
