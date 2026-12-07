@@ -2,10 +2,10 @@
 
 **Prepare your Bangladesh income tax return on your own computer, then type it into [etaxnbr.gov.bd](https://etaxnbr.gov.bd) without the guesswork.**
 
-Filing the e-return means gathering a year of salary, bank, investment and spending figures, then making the website's assets and liabilities statement balance to exactly 0. This app walks you through that in eight steps, in the same order as the website. It estimates your tax as you go, balances your figures for you, and gives you a sheet of every number to type in, page by page.
+Filing the e-return means gathering a year of salary, bank, investment and spending figures, then making the website's assets and liabilities statement balance to exactly 0. This app walks you through that in nine steps, in the same order as the website. It estimates your tax as you go, balances your figures for you, and gives you a sheet of every number to type in, page by page.
 
 - **Private.** It runs on your own machine and keeps everything in plain files in its `data` folder. No account, no internet connection, nothing is uploaded.
-- **Nothing to install** apart from Python. There are no packages or build steps.
+- **Nothing to install** apart from Python. There are no packages or build steps. Only the optional autofill (step 7) needs Playwright.
 - **Built for salaried individuals** filing in Bangladesh. It works for other income too, such as bank interest, dividends and rent.
 
 > **The app's figures are estimates.** The website does the official calculation, so check your tax against its **Tax & Payment** page before you pay. This project isn't affiliated with the National Board of Revenue (NBR).
@@ -72,7 +72,7 @@ The **Year** list at the top of the app shows both. A coloured badge tells you w
 
 ## Filing a return, step by step
 
-The sidebar lists eight steps. A step gets a **✓** when it's done and a **!** when it needs attention. **Home** always shows your next step with a **Continue** button, and every step has **Back** and **Next** buttons at the bottom.
+The sidebar lists nine steps. A step gets a **✓** when it's done and a **!** when it needs attention. **Home** always shows your next step with a **Continue** button, and every step has **Back** and **Next** buttons at the bottom.
 
 Each step also says where its figures go on the website, under **"On the website"**.
 
@@ -84,8 +84,9 @@ Each step also says where its figures go on the website, under **"On the website
 | 4 | **Rebate** | Investments made during the year: life insurance, DPS, provident fund, savings certificates, shares. | Rebate |
 | 5 | **Expenditure** | What you spent, in the website's own rows. You can import totals from an expense tracker CSV. | Expenditure (IT-10BB) |
 | 6 | **Assets & liabilities** | What you owned and owed on 30 June. Use **Balance it** until the difference is **0**. | Assets & Liabilities (IT-10B) |
-| 7 | **Enter on the website** | Every figure to type in, page by page. **Copy** a number, paste it into the site, tick the row. | Every page |
-| 8 | **Pay & submit** | Pay what's left, submit, download the acknowledgement slip, then record it all here and lock the year. | Tax & Payment → Return View → Submit |
+| 7 | **Autofill** *(optional)* | A script types most figures into the website for you. See [Filling in the website automatically](#filling-in-the-website-automatically). | Income, Rebate, Expenditure, Assets & Liabilities |
+| 8 | **Enter on the website** | Every figure to type in, page by page. **Copy** a number, paste it into the site, tick the row. | Every page |
+| 9 | **Pay & submit** | Pay what's left, submit, download the acknowledgement slip, then record it all here and lock the year. | Tax & Payment → Return View → Submit |
 
 ### Why the difference must be 0
 
@@ -95,7 +96,23 @@ The app shows this **difference** on Home and in step 6. When it isn't 0, **Bala
 
 ### Tips for the website
 
-Most steps have a **💡 Tips** section about snags people commonly hit on the website. For example: challan numbers getting cut off, bank interest belonging under *Financial Assets*, or which box a tax payment goes in. Step 7 also has a **Troubleshooting** list.
+Most steps have a **💡 Tips** section about snags people commonly hit on the website. For example: challan numbers getting cut off, bank interest belonging under *Financial Assets*, or which box a tax payment goes in. Step 8 also has a **Troubleshooting** list.
+
+### Filling in the website automatically
+
+Step 7 can type most of your figures into etaxnbr.gov.bd for you. It's optional, and it's the only part of the app that needs something installed: Python's Playwright package and the browser it drives (about 150 MB).
+
+```bash
+python3 -m pip install playwright
+python3 -m playwright install chromium
+```
+
+1. In the app, open step 7 and click **Send to autofill**. The figures go to the app's server on your computer and are forgotten when it stops.
+2. Run `python3 autofill.py` from the app's folder, on your own computer rather than inside Docker. It opens its own browser window on etaxnbr.gov.bd. Sign in there yourself; the script never sees your password.
+3. Open a page of your return (Salaries, Financial Assets, Rebate, Expenditure or Assets & Liabilities) and press **Enter** in the terminal. It types that page's figures and lists what's left for you: rows to add with the site's **Add** button, lists to pick from (such as the bank name), and fields it has no figure for.
+4. Check the page and click the site's **Save** yourself. The script never clicks Save, Submit or Pay.
+
+The field names were read from the website's code in December 2026. If the site changes and a page stops filling, type the figures from step 8 as before.
 
 ## Other things it does
 
@@ -159,6 +176,7 @@ Bug reports and pull requests are welcome. The app is deliberately small and dep
 |---|---|
 | `server.py` | A Python standard-library web server. It serves the UI and reads and writes the JSON files in `data/`. |
 | `pdftext.py` | A small PDF text extractor, used by the two PDF imports. |
+| `autofill.py` | The optional step 7 script. It drives a browser with Playwright and types the plan from `fillPlan` in `app.js` into the website. |
 | `static/index.html`, `static/styles.css`, `static/app.js` | The whole app: a single page in plain JavaScript, with no framework and no build step. |
 
 To work on it, run `python3 server.py` and reload the browser after editing files in `static/`.

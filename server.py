@@ -46,6 +46,8 @@ DOC_KINDS = ("return", "taxcard", "other")
 # what a document's bytes start with -> (content type, file extension). Only these are kept.
 DOC_TYPES = ((b"%PDF-", "application/pdf", ".pdf"), (b"\x89PNG\r\n\x1a\n", "image/png", ".png"), (b"\xff\xd8\xff", "image/jpeg", ".jpg"))
 docs_lock = threading.Lock()  # one writer at a time for a person's docs/index.json
+# The latest fill plan the app sent for autofill.py (GET/PUT /api/autofill). Kept in memory only, never written to disk.
+autofill_plan = {"plan": None}
 
 
 def person_dir(pid):
@@ -234,6 +236,8 @@ class Handler(SimpleHTTPRequestHandler):
         return m.group(1)
 
     def do_GET(self):
+        if self.path.split("?")[0] == "/api/autofill":
+            return self.send_json(autofill_plan)
         if self.path.split("?")[0] in ("/api/people", "/api/people/"):
             return self.send_json({"people": list_people()})
         if VERSIONS_URL.match(self.path):
@@ -429,6 +433,14 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_json({"ok": True})
 
     def do_PUT(self):
+        if self.path.split("?")[0] == "/api/autofill":
+            plan = self.read_body()
+            if plan is None:
+                return
+            if not isinstance(plan, dict) or not isinstance(plan.get("pages"), list):
+                return self.send_json({"error": "bad plan"}, HTTPStatus.BAD_REQUEST)
+            autofill_plan["plan"] = plan
+            return self.send_json({"ok": True})
         if DOCS_URL.match(self.path):
             return self.update_doc()
         if PERSON_URL.match(self.path):  # rename: {"name": "..."}
