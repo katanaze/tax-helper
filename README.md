@@ -2,9 +2,9 @@
 
 **Prepare your Bangladesh income tax return on your own computer, then type it into [etaxnbr.gov.bd](https://etaxnbr.gov.bd) without the guesswork.**
 
-Filing the e-return means gathering a year of salary, bank, investment and spending figures, then making the website's assets and liabilities statement balance to exactly 0. This app walks you through that in nine steps, in the same order as the website. It estimates your tax as you go, balances your figures for you, and gives you a sheet of every number to type in, page by page.
+Filing the e-return means gathering a year of salary, bank, investment and spending figures, then making the website's assets and liabilities statement balance to exactly 0. This app walks you through that in nine steps, in the same order as the website. It estimates your tax as you go, balances your figures for you, and gives you a sheet of every number to type in, page by page. If you like, a helper script can type most of them into the website for you.
 
-- **Private.** It runs on your own machine and keeps everything in plain files in its `data` folder. No account, no internet connection, nothing is uploaded.
+- **Private.** It runs on your own machine and keeps everything in plain files in its `data` folder. No account, no internet connection, nothing is uploaded. The optional autofill only talks to etaxnbr.gov.bd, in a browser window you sign in to yourself.
 - **Nothing to install** apart from Python. There are no packages or build steps. Only the optional autofill (step 7) needs Playwright.
 - **Built for salaried individuals** filing in Bangladesh. It works for other income too, such as bank interest, dividends and rent.
 
@@ -18,6 +18,7 @@ Filing the e-return means gathering a year of salary, bank, investment and spend
 2. [Install and run](#install-and-run)
 3. [Two terms you need: assessment year and income year](#two-terms-you-need-assessment-year-and-income-year)
 4. [Filing a return, step by step](#filing-a-return-step-by-step)
+   - [Filling in the website automatically](#filling-in-the-website-automatically)
 5. [Other things it does](#other-things-it-does)
 6. [Your data](#your-data)
 7. [Troubleshooting](#troubleshooting)
@@ -47,7 +48,7 @@ You need **Python 3.10 or newer**. Then download the app: on GitHub click **Code
 | **macOS** | Double-click **`Start Tax Helper.command`**. The first time, macOS may block it: right-click it, choose **Open**, then confirm. |
 | **Windows** | Install Python from [python.org](https://www.python.org/downloads/) and tick **"Add python.exe to PATH"** in the installer. Then double-click **`server.py`**. |
 | **Linux** | Run `python3 server.py` in the app's folder. |
-| **Docker** | Run `docker compose up -d --build`. It restarts on its own whenever Docker is running. |
+| **Docker** | Run `docker compose up -d --build`. It restarts on its own whenever Docker is running. The optional autofill script still runs outside Docker, on your own computer, because it opens a browser window. |
 
 The app opens in your browser at **http://127.0.0.1:8765**. It's only reachable from your own computer. To stop it, close the terminal window, or run `docker compose down` for Docker.
 
@@ -108,9 +109,12 @@ python3 -m playwright install chromium
 ```
 
 1. In the app, open step 7 and click **Send to autofill**. The figures go to the app's server on your computer and are forgotten when it stops.
-2. Run `python3 autofill.py` from the app's folder, on your own computer rather than inside Docker. It opens its own browser window on etaxnbr.gov.bd. Sign in there yourself; the script never sees your password.
+2. Run `python3 autofill.py` from the app's folder, on your own computer rather than inside Docker. It works whether the app itself runs with Python or in Docker. It opens its own browser window on etaxnbr.gov.bd. Sign in there yourself; the script never sees your password. If the app isn't on port 8765, add `--app http://127.0.0.1:<port>`.
 3. Open a page of your return (Salaries, Financial Assets, Rebate, Expenditure or Assets & Liabilities) and press **Enter** in the terminal. It types that page's figures and lists what's left for you: rows to add with the site's **Add** button, lists to pick from (such as the bank name), and fields it has no figure for.
 4. Check the page and click the site's **Save** yourself. The script never clicks Save, Submit or Pay.
+5. Repeat for each page, then type **q** in the terminal to close the browser. Compare the site with the Entry sheet in step 8 and tick the rows there.
+
+Step 7 shows exactly what will be typed on each page, and what you'll still need to do by hand, before you start.
 
 The field names were read from the website's code in December 2026. If the site changes and a page stops filling, type the figures from step 8 as before.
 
@@ -150,6 +154,7 @@ data/
 - **To move to another computer**, copy the whole folder, including `data`.
 - **`data` is excluded from git**, so your figures never end up in a commit.
 - **Keep only one browser tab of the app open.** Two tabs can overwrite each other's changes.
+- **Autofill keeps nothing.** **Send to autofill** holds the figures in the app's memory only, and the autofill browser starts fresh each time and forgets your sign-in when you close it.
 
 ## Troubleshooting
 
@@ -167,6 +172,15 @@ The website is right. Compare its *Tax Computation* line by line with step 3. If
 
 **The difference is 0 in the app but not on the website.**
 Compare *Income shown*, *Tax exempted income*, *Annual living expense* and *Net wealth* with the summary in step 6, one at a time. Usually one field on the website wasn't updated.
+
+**Autofill: "Playwright isn't installed".**
+Run `python3 -m pip install playwright`, then `python3 -m playwright install chromium`.
+
+**Autofill: "Can't reach the app" or "No figures yet".**
+Start the app first, then click **Send to autofill** in step 7. If **Send to autofill** itself fails and the app runs in Docker, rebuild it with `docker compose up -d --build`.
+
+**Autofill: "Nothing to fill on this page", "field not found" or "needs N rows".**
+Open one of the pages it lists. A field that isn't found is usually in a section that isn't showing yet: tick the investment type on **Rebate**, or the income source on the **Assessment** page. For missing rows, click the section's **Add** button until it has enough, then press Enter again.
 
 ## For contributors
 
