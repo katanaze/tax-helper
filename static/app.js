@@ -37,6 +37,9 @@ const STEPS = [
   { id: 'wealth', group: 'Prepare', title: 'Assets & liabilities', nav: 'Assets & liabilities',
     lead: 'What you owned and owed at the end of the year. The difference must be 0 before the website lets you submit.',
     portal: 'Assets & Liabilities (IT-10B)' },
+  { id: 'autofill', group: 'File', title: 'Fill in the website automatically', nav: 'Autofill',
+    lead: 'Optional: a helper script types most of your figures into etaxnbr.gov.bd for you, one page at a time. You check and save each page yourself.',
+    portal: 'Income, Rebate, Expenditure, Assets & Liabilities' },
   { id: 'sheet', group: 'File', title: 'Enter on etaxnbr.gov.bd', nav: 'Enter on the website',
     lead: 'Keep this beside the website and type each figure in, page by page. Tick rows off as you go.',
     portal: 'Every page, in order' },
@@ -196,6 +199,7 @@ function blankYear(ay) {
     expenses: { layout: 2, categories: defaultExpenseCats(), loanInterest: 0, envSurcharge: 0, otherOutflow: { loss: 0, gifts: 0 }, mapping: {}, csv: { dateCol: '', amountCol: '', catCol: '', dateFmt: 'auto' } },
     checklist: { done: {}, na: {}, custom: [] },
     entered: {},
+    autofill: { sentAt: '' },
     submission: { date: '', ackNo: '', notes: '', submitted: false, taxPaid: false, taxPaidAmount: '', taxPaidDate: '', taxPaidChallan: '', ackEmployer: { sent: false, date: '' }, ackBanks: [] },
     previous: null,
     yearEnd: null,
@@ -612,10 +616,10 @@ function checklistDef(s) {
     { section: '3. File on etaxnbr.gov.bd', items: [
       i('web-login', `Log in and start the return for ${y.ayLabel}`),
       i('web-info', 'Confirm personal information; select income sources (salary, and any others)'),
-      i('web-salary', 'Enter salary details and tax deducted at source (step 7 lists them), then the challan details from the TDS certificate'),
+      i('web-salary', 'Enter salary details and tax deducted at source (step 8 lists them), then the challan details from the TDS certificate'),
       i('web-other', 'Enter other income and its tax deducted'),
       i('web-invest', 'Rebate: enter investments'),
-      i('web-expenses', 'Expenditure: enter the amounts from step 7'),
+      i('web-expenses', 'Expenditure: enter the amounts from step 8'),
       i('web-assets', "Assets & Liabilities: enter assets, liabilities and previous year's net wealth; the Summary's Difference must show 0"),
       i('web-review', "Compare the site's tax figure with the estimate here; investigate any difference"),
       i('web-pay', "Pay the site's Net Payable (Tax & Payment → Pay Now), then confirm it in step 8, Pay & submit"),
@@ -1723,7 +1727,7 @@ views.income = () => {
   const y = yearInfo(state.assessmentYear);
   return `  <section class="panel">
     <h3>Salary (${y.startLabel} – ${y.endLabel})</h3>
-    <div class="help"><p>Copy each line from your employer's salary certificate, using <b>full-year gross amounts</b> before tax. Use the same component names the website shows, so step 7 matches the site.</p>
+    <div class="help"><p>Copy each line from your employer's salary certificate, using <b>full-year gross amounts</b> before tax. Use the same component names the website shows, so step 8 matches the site.</p>
     <p>If your employer pays into a recognised provident fund, their contribution counts as income here and as an investment in the Rebate step.</p></div>
     ${field('Employer', inp('salary.employer', { ph: 'Company name' }))}
     ${table('salary.components', [{ label: 'Component', key: 'name' }, { label: 'Amount (Tk)', key: 'amount', type: 'num' }], 'comp',
@@ -2045,7 +2049,7 @@ views.expenses = () => {
     ${field(`Tax paid between ${y.startLabel} and ${y.endLabel} for earlier years (Tk)`, inp('prevYearTaxPaid', { type: 'num' }),
       "E.g. the balance you paid when filing last year's return. Filled in automatically when a year is created with 'Start next year'.")}
     ${tips([
-      'The site splits <b>Tax, charges, etc. paid</b> into two boxes: <b>Tax at source and advance tax</b>, and <b>Tax, surcharge or other amount</b>. Step 7 lists both.',
+      'The site splits <b>Tax, charges, etc. paid</b> into two boxes: <b>Tax at source and advance tax</b>, and <b>Tax, surcharge or other amount</b>. Step 8 lists both.',
       'Use the challan amount for earlier years\' tax (last year\'s return lists it under "Tax Paid with Return"). A card or processing fee isn\'t tax: put it under <b>Any other expenses</b>.',
       "Don't include this year's own net payable here. It's paid after the year ends, so it counts in next year's return.",
     ])}
@@ -2228,6 +2232,147 @@ const sheetProgress = (s, c) => {
 };
 let hideEntered = false; // transient: Entry sheet shows only the rows still to type in
 
+/* ---------- autofill (autofill.py fills etaxnbr.gov.bd from this plan) ---------- */
+// Field names come from the website's own code (Angular formControlName attributes and element ids, Dec 2026).
+// A row-based section's inputs have ids like FurnitureValue_0, FurnitureValue_1, … in row order.
+const SITE_EXPENSE_FIELD = {
+  food: 'expenseFoodClothingAmt', housing: 'housingExpenseAmt', transport_driver: 'driverSalaryFuelMaintanceAmt',
+  transport: 'otherTransportationAmt', utility_electricity: 'electricityAmt', utility_gas: 'gasWaterSewerGurbageAmt',
+  utility_phone: 'phoneInternetTVChannelSubAmt', household_other: 'homeSupportStuffandOtherExpensesAmt',
+  education: 'childrensEducationExpensesAmt', festival: 'festivalPartyExpensesAmt', travel: 'domesticOverseasTourHolidayAmt',
+  philanthropy: 'philanthropyAmt', special: 'otherSocialExpensesAmt', other: 'anyOtherExpensesAmt',
+};
+// Asset category → the website section's [particulars cell id, value cell id, type-of-acquisition select id]
+const SITE_ASSET_CELLS = {
+  'Shares, debentures, bonds, securities, unit certificates': ['financialShareBrokerage', 'financialShareValue', 'financialShareAcquisition'],
+  'Sanchayapatra': ['financialSavingsSecurity', 'financialSavingsValue'],
+  'Fixed deposits, term deposits': ['financialDepositsParticulars', 'financialDepositsBalance'],
+  'DPS': ['dpsParticulars', 'dpsBalance'],
+  'Loans given to others': ['financialLoansParticulars', 'financialLoansAmount'],
+  'Provident fund and other funds': ['fundParticulars', 'fundBalance'],
+  'Other financial assets': ['financialOtherParticulars', 'financialOtherAmount', 'financialOtherAcquisition'],
+  'Motor car': [null, 'motorCarAmount', 'motorCarAcquisition'],
+  'Gold, diamond, gems and other items': [null, 'jewelleryValue', 'jewelleryAcquisition'],
+  'Furniture, equipment and electronic items': ['FurnitureParticulars', 'FurnitureValue', 'FurnitureAcquisition'],
+  'Other assets of significant value': ['otherAssetsParticulars', 'otherAssetsValue', 'otherAssetsAcquisition'],
+  'Bank accounts, cards and e-cash': ['electronicCashFIName', 'electronicCashBalance'],
+  'Cash in hand': [null, 'handCashAmount'],
+  'Other deposits, balance and advance': ['outsideDepositsParticulars', 'outsideDepositsBalance'],
+  'Asset outside Bangladesh': ['outsidePropertyLocation', 'outsidePropertyValueEnd', 'outsidePropertyAcquisition'],
+};
+const SITE_LIAB_CELLS = {
+  'Bank loan': ['liabilitiesBorrowBankName', 'liabilitiesBorrowBalance'],
+  'Home loan / mortgage': ['liabilitiesBorrowBankName', 'liabilitiesBorrowBalance'],
+  'Credit card balance': ['liabilitiesBorrowBankName', 'liabilitiesBorrowBalance'],
+  'Personal loan (unsecured)': ['liabilitiesUnsecuredLoanName', 'liabilitiesUnsecuredLoanBalance'],
+  'Other liability': ['liabilitiesOtherParticulars', 'liabilitiesOtherBalance'],
+};
+const SITE_SALARY_FIELD = [[/basic/i, 'basicPay'], [/house\s*rent/i, 'houseRentAllowance'], [/medical/i, 'medicalAllowance'],
+  [/conveyance/i, 'conveyanceAllowance'], [/festival|eid|boishakh|baishakh/i, 'festivalBonus']];
+const isBankIncome = t => /bank interest|dps profit/i.test(t);
+
+// What autofill.py types on each page: [{title, route (a regex for the site's #/ address), fields: [{sel, value, label, section, type}], manual: [text]}].
+// sel is a CSS selector; type is 'amount', 'text' or 'select' (picked by its option text). Nothing here is ever clicked.
+function fillPlan(s, c) {
+  const R = v => String(Math.round(num(v)));
+  const R2 = v => String(Math.round(num(v) * 100) / 100); // bank interest and its TDS keep their paisa
+  const acctNo = v => (String(v).match(/\d[\d-]{5,}/) || [''])[0];
+  const byName = n => `[formcontrolname="${n}"]`;
+  const byId = id => `[id="${id}"]`;
+  const pages = [];
+  const page = (title, route, fields, manual = []) => pages.push({ title, route, fields: fields.filter(f => f && !isBlank(f.value)), manual });
+  const f = (sel, value, label, extra = {}) => ({ sel, value, label, type: 'amount', ...extra });
+
+  // Income › Salaries: the private-sector rows, then everything else in one "Other, if any" row
+  const fixed = {}; const rest = [];
+  for (const x of s.salary.components.filter(x => num(x.amount))) {
+    if (/provident fund/i.test(x.name)) { rest.push(x); continue; }
+    const hit = SITE_SALARY_FIELD.find(([re]) => re.test(x.name));
+    if (hit) fixed[hit[1]] = (fixed[hit[1]] || 0) + num(x.amount); else rest.push(x);
+  }
+  page('Income › Salaries', 'salar|employment', [
+    ...Object.entries(fixed).map(([k, v]) => f(byName(k), R(v), k)),
+    ...(rest.length ? [
+      f(byName('otherIfAnyHead'), rest.map(x => x.name).join(', '), 'Other, if any: particulars', { type: 'text', nth: 0, section: 'Other, If Any' }),
+      f(byName('otherIfAnyValue'), R(sum(rest.map(x => x.amount))), 'Other, if any: amount', { nth: 0, section: 'Other, If Any' })] : []),
+  ], [
+    c.salaryTds ? `Tax deducted at source on salary: ${fmt(c.salaryTds)}, with the challan details from your TDS certificate.` : '',
+    s.salary.employer ? `Employer name: ${s.salary.employer} (and employment type, designation).` : '',
+  ].filter(Boolean));
+
+  // Income › Financial Assets: one Interest/Profit (Bank/FI) row per item, in order
+  const bank = s.otherIncome.filter(x => isBankIncome(x.type) && num(x.gross));
+  page('Income › Financial Assets', 'financial-assets', bank.flatMap((x, i) => {
+    const acct = acctNo(x.source);
+    const sec = 'Interest/Profit (Bank/FI)';
+    return [
+      acct ? f(byName('accountNo'), acct, `${x.source}: account no.`, { type: 'text', nth: i, section: sec }) : null,
+      f(byName('grossAmountBank_FI'), R2(x.gross), `${x.source}: gross interest`, { nth: i, section: sec }),
+      f(byName('relatedFeesBank_FI'), '0', `${x.source}: related fees`, { nth: i, section: sec }),
+      f(byName('sourceTaxDeducted'), R2(x.tds), `${x.source}: TDS`, { nth: i, section: sec }),
+    ];
+  }), [
+    ...(bank.length ? ['Bank/FI name, account type, branch and year-end balance for each row.'] : []),
+    ...s.otherIncome.filter(x => !isBankIncome(x.type) && num(x.gross)).map(x => `${x.type}: ${x.source}, gross ${fmt(x.gross)}, tax deducted ${fmt(x.tds)}.`),
+  ]);
+
+  // Rebate
+  const inv = s.investments;
+  page('Rebate', 'rebate', [
+    ...inv.insurance.flatMap((p, i) => [
+      f(byName('policyNumber'), p.policyNo, `${p.company} ${p.policyNo}: policy number`, { type: 'text', nth: i, section: 'Life insurance premium' }),
+      f(byName('insuranceCompany'), p.company, `${p.company} ${p.policyNo}: company`, { type: 'text', nth: i, section: 'Life insurance premium' }),
+      f(byName('policyValue'), R(p.sumAssured), `${p.company} ${p.policyNo}: policy value`, { nth: i, section: 'Life insurance premium' }),
+      f(byName('premiumPaid'), R(p.premiumPaid), `${p.company} ${p.policyNo}: premium paid`, { nth: i, section: 'Life insurance premium' }),
+    ]),
+    ...inv.dps.filter(d => num(d.deposited)).flatMap((d, i) => [
+      f(byName('accountNo'), acctNo(d.account) || d.account, `DPS ${d.bank}: account no.`, { type: 'text', nth: i, section: 'DPS' }),
+      f(byName('depositAmount'), R(d.deposited), `DPS ${d.bank}: deposited`, { nth: i, section: 'DPS' }),
+    ]),
+  ], [
+    'Tick the investment types you have (life insurance, DPS, …) so their rows appear.',
+    ...inv.dps.filter(d => num(d.deposited)).map(d => `DPS bank/FI: ${d.bank}.`),
+    ...(num(inv.pf.employee) || num(inv.pf.employer) ? [`Provident fund: own ${fmt(inv.pf.employee)}, employer ${fmt(inv.pf.employer)}.`] : []),
+    ...[...inv.savingsCerts, ...inv.shares, ...inv.other].filter(x => num(x.amount)).map(x => `${x.desc}: ${fmt(x.amount)}.`),
+  ]);
+
+  // Expenditure
+  const unmapped = s.expenses.categories.filter(x => !SITE_EXPENSE_FIELD[x.id] && c[`expFinal_${x.id}`]);
+  page('Expenditure', 'expenditure', [
+    ...s.expenses.categories.filter(x => SITE_EXPENSE_FIELD[x.id]).map(x => f(byName(SITE_EXPENSE_FIELD[x.id]), R(c[`expFinal_${x.id}`]), x.name)),
+    f(byName('paymentOfTaxAtSourceAmt'), R(c.taxAtSource), 'Tax at source and advance tax'),
+    f(byName('paymentOfTaxSurchargeOrOtherAmt'), R(c.taxOtherPaid), 'Tax, surcharge or other amount'),
+    f(byName('interestPaymentOfPersonalLoanAmt'), R(c.loanInterest), 'Interest payment of personal loan'),
+    f(byName('environmentalSurchargeAmt'), R(c.envSurcharge), 'Environmental surcharge'),
+  ], unmapped.map(x => `${x.name}: ${fmt(c[`expFinal_${x.id}`])} has no matching row on the site; add it to Any other expenses.`));
+
+  // Assets & Liabilities: rows numbered per section, in the app's order
+  const rowNo = {}; const fields = []; const manual = [];
+  const rowFields = (list, cells, kind) => {
+    for (const a of list.filter(x => num(x.closing))) {
+      const cell = cells[a.category];
+      const name = `${a.category}${a.description ? ` – ${a.description}` : ''}`;
+      if (!cell) { manual.push(`${kind} ${name}: ${fmt(a.closing)} (no automatic match for this section).`); continue; }
+      const [descId, valueId, acqId] = cell; const n = rowNo[valueId] = (rowNo[valueId] ?? -1) + 1;
+      const section = a.category;
+      if (descId && a.description) fields.push(f(byId(`${descId}_${n}`), a.description, `${name}: particulars`, { type: 'text', section, row: n }));
+      if (acqId && a.acq) fields.push(f(byId(`${acqId}_${n}`), a.acq, `${name}: type of acquisition`, { type: 'select', section, row: n }));
+      fields.push(f(byId(`${valueId}_${n}`), R(a.closing), name, { section, row: n }));
+    }
+  };
+  rowFields(s.assets, SITE_ASSET_CELLS, 'Asset');
+  rowFields(s.liabilities, SITE_LIAB_CELLS, 'Liability');
+  if (c.outflowLoss) fields.push(f(byId('outflowLossAmount_0'), R(c.outflowLoss), 'Loss, deduction, other expense', { section: 'Loss, Deduction, Other Expense', row: 0 }));
+  if (c.outflowGifts) fields.push(f(byId('outflowGiftAmount_0'), R(c.outflowGifts), 'Gift, donation and contribution', { section: 'Gift, Donation and Contribution', row: 0 }));
+  fields.push(f(byName('PreviousIncomeYearNetWealth'), R(c.openingNW), 'Net wealth at the end of the previous income year'));
+  s.otherReceipts.filter(x => num(x.amount)).forEach(x => manual.push(`Other receipts: ${x.desc}, ${fmt(x.amount)}.`));
+  if (c.outflowGifts) manual.push('Gift, donation and contribution: pick Gift/Donation/Contribution and the receiver.');
+  manual.push(`Check the Difference is 0 (the app's Difference is ${fmt(c.difference)}).`);
+  page('Assets & Liabilities', 'assets-and-liabilities', fields, manual);
+
+  return { person, personName: personName(), assessmentYear: s.assessmentYear, balanced: c.balanced, made: new Date().toISOString(), pages };
+}
+
 views.sheet = () => {
   const c = compute(state); const s = state;
   const groups = sheetGroups(s, c);
@@ -2267,6 +2412,57 @@ views.sheet = () => {
 };
 
 // Step 8: the website's last pages, then the confirmations kept here.
+// Step 7: hand the figures to autofill.py, which types them into the website.
+let autofillNotice = ''; // transient: the result of the last Send
+async function sendAutofill() {
+  const plan = fillPlan(state, compute(state));
+  try {
+    await api('/api/autofill', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(plan) });
+  } catch (err) {
+    autofillNotice = `<div class="bad">Couldn't send the figures: ${esc(err.message || err)}. If the app runs in Docker, rebuild it so the server has the autofill endpoint.</div>`;
+    return render();
+  }
+  const n = plan.pages.reduce((a, p) => a + p.fields.length, 0);
+  autofillNotice = `<div class="ok">Sent ${n} figures. Press Enter in the autofill window on each page of the website.</div>`;
+  if (!state.locked) { state.autofill.sentAt = new Date().toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }); scheduleSave(); }
+  render();
+}
+
+views.autofill = () => {
+  const c = compute(state);
+  const plan = fillPlan(state, c);
+  const pagesHtml = plan.pages.map(p => `<section class="panel"><div class="panel-head"><h3>${esc(p.title)}</h3><span class="muted">${p.fields.length} field${p.fields.length === 1 ? '' : 's'}</span></div>
+    ${p.fields.length ? `<table class="grid">${p.fields.map(f => `<tr><td>${esc(f.label)}</td><td class="r">${f.type === 'amount' ? fmt(num(f.value)) : esc(f.value)}</td></tr>`).join('')}</table>` : '<p class="muted">Nothing to type on this page.</p>'}
+    ${p.manual.length ? `<p><b>By hand:</b></p><ul>${p.manual.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}</section>`).join('');
+  return `${c.balanced ? '' : `<div class="bad"><b>The Assets &amp; liabilities difference is ${fmt(c.difference)}; it must be 0.</b> Balance it before filling in the website, or the figures below will change.</div>`}
+  ${autofillNotice}
+  <section class="panel">
+    <h3>How it works</h3>
+    <ol class="walk">
+      <li><b class="where">Install it once</b>
+        <p>It needs Python's Playwright package and its browser (about 150 MB). In a terminal, in the app's folder:</p>
+        <pre>python3 -m pip install playwright
+python3 -m playwright install chromium</pre></li>
+      <li><b class="where">Send your figures</b>
+        <p>This sends the figures below to the autofill script through the app. They stay on your computer and are forgotten when the app stops. Send again after any change.</p>
+        <p><button data-action="autofill-send" data-lock-safe="1">Send to autofill</button></p></li>
+      <li><b class="where">Start it and sign in</b>
+        <p>Run <code>python3 autofill.py</code>. It opens its own browser window on etaxnbr.gov.bd. Sign in there yourself: the script never sees your password.</p></li>
+      <li><b class="where">Fill each page</b>
+        <p>Open a page of your return (Salaries, Financial Assets, Rebate, Expenditure, Assets &amp; Liabilities), then press <b>Enter</b> in the terminal. It types that page's figures and lists anything it couldn't do: rows to add with the site's <b>Add</b> button, lists to pick from, and the items under "By hand" below.</p></li>
+      <li><b class="where">Check and save it yourself</b>
+        <p>The script never clicks Save, Submit or Pay. Check each page, click the site's own Save button, then compare with <a href="#" data-action="tab" data-tab="sheet">the Entry sheet</a>.</p></li>
+    </ol>
+  </section>
+  <h3>What it will type</h3>
+  ${pagesHtml}
+  ${tips([
+    '<b>"Field not found".</b> The section is collapsed or not shown yet: on Rebate, tick the investment type first; on Income, tick the income source on the Assessment page.',
+    '<b>"Needs N rows".</b> Click the section\'s <b>Add</b> button until it has that many rows, then press Enter again. Filled rows aren\'t typed twice.',
+    '<b>The site changed.</b> The field names were read from the website in December 2026. If a page stops filling, type the figures from the Entry sheet as before.',
+  ])}`;
+};
+
 views.file = () => {
   const c = compute(state); const y = yearInfo(state.assessmentYear); const due = Math.round(c.balance);
   return `<section class="panel">
@@ -2330,6 +2526,8 @@ function stepState(id, s, c) {
       const p = sheetProgress(s, c);
       return r(p.total && p.done === p.total ? 'done' : '', p.done ? `${p.done} of ${p.total} figures entered` : `${p.total} figures to enter`);
     }
+    case 'autofill':
+      return s.autofill.sentAt ? r('done', `Figures sent ${s.autofill.sentAt}`) : r('', 'Optional: let a script type the figures in');
     case 'file':
       if (s.submission.submitted) return r('done', `Submitted${s.submission.date ? ` on ${s.submission.date}` : ''}`);
       if (s.submission.taxPaid) return r('', 'Tax paid · submit the return');
@@ -3475,6 +3673,7 @@ document.addEventListener('click', async e => {
   if (a === 'scroll') { e.preventDefault(); document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
   if (a === 'start-next') return startNextYear();
   if (a === 'toggle-entered') { hideEntered = !hideEntered; render(); return; }
+  if (a === 'autofill-send') return sendAutofill();
   if (a === 'undo-import') return undoImport();
   if (a === 'undo-dismiss') { setUndo(null); render(); return; }
   if (a === 'versions-show') return loadVersions();
